@@ -6,7 +6,10 @@ import {
   classifyCancelError,
   classifyPayError,
   classifyPreviewError,
+  formatCinemaScreenLine,
   formatPreviewSeats,
+  resolveCheckoutBackAction,
+  safePosterUrl,
   ticketsLineLabel,
 } from './checkoutSummary';
 import { MovieApiError } from './movies';
@@ -106,4 +109,58 @@ test('classifyCancelError sends payment_in_progress to confirmation and keeps re
   assert.equal(classifyCancelError(new MovieApiError('missing', { status: 404, kind: 'not_found' })), 'gone');
   assert.equal(classifyCancelError(new MovieApiError('down', { status: 503, kind: 'payment_unavailable' })), 'retry');
   assert.equal(classifyCancelError(new MovieApiError('net', { status: 0, kind: 'network_error' })), 'retry');
+});
+
+test('resolveCheckoutBackAction matches Change seats when an order is open and ignores back while busy', () => {
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'summary', hasOpenOrder: true, paying: false, cancelling: false }),
+    'cancel_then_back'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'summary', hasOpenOrder: false, paying: false, cancelling: false }),
+    'back'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'summary', hasOpenOrder: true, paying: true, cancelling: false }),
+    'ignore'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'summary', hasOpenOrder: false, paying: true, cancelling: false }),
+    'ignore'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'summary', hasOpenOrder: true, paying: false, cancelling: true }),
+    'ignore'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'expired', hasOpenOrder: false, paying: false, cancelling: false }),
+    'leave_after_expiry'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'cancelled', hasOpenOrder: false, paying: false, cancelling: false }),
+    'go_home'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'loading', hasOpenOrder: false, paying: false, cancelling: false }),
+    'back'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({ phase: 'preview_error', hasOpenOrder: false, paying: false, cancelling: false }),
+    'back'
+  );
+});
+
+test('formatCinemaScreenLine joins cinema and screen cleanly and skips blanks', () => {
+  assert.equal(formatCinemaScreenLine('BFI Southbank', 'IMAX'), 'BFI Southbank · IMAX');
+  assert.equal(formatCinemaScreenLine('BFI Southbank', '  '), 'BFI Southbank');
+  assert.equal(formatCinemaScreenLine(undefined, 'Screen 1'), 'Screen 1');
+  assert.equal(formatCinemaScreenLine('', ''), null);
+});
+
+test('safePosterUrl accepts only http(s) poster URLs', () => {
+  assert.equal(safePosterUrl('https://image.tmdb.org/t/p/w500/abc.jpg'), 'https://image.tmdb.org/t/p/w500/abc.jpg');
+  assert.equal(safePosterUrl('http://localhost:3001/poster.jpg'), 'http://localhost:3001/poster.jpg');
+  assert.equal(safePosterUrl(''), null);
+  assert.equal(safePosterUrl('   '), null);
+  assert.equal(safePosterUrl('file:///etc/passwd'), null);
 });

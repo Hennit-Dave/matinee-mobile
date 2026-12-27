@@ -1,7 +1,7 @@
 import { useStripe } from '@stripe/stripe-react-native';
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   acquireCheckout,
@@ -17,8 +17,12 @@ import {
   classifyCancelError,
   classifyPayError,
   classifyPreviewError,
+  formatCinemaScreenLine,
   formatPreviewSeats,
+  resolveCheckoutBackAction,
+  safePosterUrl,
   ticketsLineLabel,
+  type CheckoutScreenPhase,
 } from '../../../api/checkoutSummary';
 import { getClientId } from '../../../api/clientIdNative';
 import { readClock, remainingMs, startHoldClock, type HoldClock } from '../../../api/holdClock';
@@ -46,7 +50,7 @@ import { primitives } from '../../../tokens/tokens';
  *   never shows a second expiry message.
  */
 
-type Phase = 'loading' | 'preview_error' | 'summary' | 'expired' | 'cancelled' | 'confirming';
+type Phase = CheckoutScreenPhase;
 
 interface SummaryNotice {
   tone: 'warning' | 'error';
@@ -84,10 +88,23 @@ export default function CheckoutScreen() {
   const insets = useSafeAreaInsets();
   const { initPaymentSheet, presentPaymentSheet } = useStripe();
 
-  const params = useLocalSearchParams<{ id?: string; seats?: string; title?: string; showing?: string }>();
+  const params = useLocalSearchParams<{
+    id?: string;
+    seats?: string;
+    title?: string;
+    showing?: string;
+    cinema?: string;
+    screen?: string;
+    posterUrl?: string;
+  }>();
   const showtimeId = typeof params.id === 'string' ? params.id : '';
   const title = typeof params.title === 'string' && params.title ? params.title : undefined;
   const showing = typeof params.showing === 'string' && params.showing ? params.showing : undefined;
+  const cinema = typeof params.cinema === 'string' && params.cinema ? params.cinema : undefined;
+  const screen = typeof params.screen === 'string' && params.screen ? params.screen : undefined;
+  const posterUrl = safePosterUrl(typeof params.posterUrl === 'string' ? params.posterUrl : undefined);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const cinemaScreenLine = useMemo(() => formatCinemaScreenLine(cinema, screen), [cinema, screen]);
   const seatIds = useMemo(() => {
     try {
       const parsed: unknown = params.seats ? JSON.parse(params.seats) : [];
@@ -401,6 +418,41 @@ export default function CheckoutScreen() {
     }
   }, [paying, cancelling, goBack, showtimeId, enterConfirming]);
 
+  const handleBack = useCallback(() => {
+    const action = resolveCheckoutBackAction({
+      phase,
+      hasOpenOrder: openOrderRef.current !== null,
+      paying,
+      cancelling,
+    });
+    switch (action) {
+      case 'ignore':
+        return;
+      case 'cancel_then_back':
+        void onChangeSeats();
+        return;
+      case 'leave_after_expiry':
+        leaveAfterExpiry();
+        return;
+      case 'go_home':
+        goHome();
+        return;
+      case 'back':
+        goBack();
+        return;
+    }
+  }, [phase, paying, cancelling, onChangeSeats, leaveAfterExpiry, goHome, goBack]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        handleBack();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [handleBack])
+  );
+
   const showCountdown = phase === 'summary' && holdClock !== null;
 
   return (
@@ -409,20 +461,16 @@ export default function CheckoutScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Go back"
-          onPress={phase === 'expired' ? leaveAfterExpiry : phase === 'cancelled' ? goHome : goBack}
+          disabled={paying || cancelling}
+          onPress={handleBack}
           style={({ pressed }) => [styles.backButton, pressed ? { backgroundColor: colors['secondary/pressed'] } : undefined]}
         >
-          <Icon name="chevron-left" size="md" color="text/primary" />
+          <Icon name="chevron-left" size="md" color={paying || cancelling ? 'text/disabled' : 'text/primary'} />
         </Pressable>
         <View style={styles.titles}>
           <Text variant="title" color="text/primary" accessibilityRole="header">
             Checkout
           </Text>
-          {title ? (
-            <Text variant="caption" color="text/secondary" numberOfLines={1}>
-              {title}
-            </Text>
-          ) : null}
         </View>
         {showCountdown ? <LiveCountdown clock={holdClock} onExpire={handleHoldExpired} /> : null}
       </View>
@@ -455,18 +503,39 @@ export default function CheckoutScreen() {
       {phase === 'summary' && preview ? (
         <>
           <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-            <View style={[styles.card, cardSurfaceStyle]}>
-              <Text variant="title-lg" color="text/primary">
-                {title ?? 'Your booking'}
-              </Text>
-              {showing ? (
-                <Text variant="body" color="text/secondary">
-                  {showing}
-                </Text>
+            <View style={[styles.card, cardSurfaceStyle, styles.summaryCard]}>
+              {posterUrl && !posterFailed ? (
+                <Image
+                  source={{ uri: posterUrl }}
+                  accessibilityLabel={title ? `${title} poster` : 'Film poster'}
+                  onError={() => setPosterFailed(true)}
+                  style={[
+                    styles.posterThumb,
+                    {
+                      backgroundColor: colors['skeleton/base'],
+                      borderColor: colors['border/default'],
+                    },
+                  ]}
+                />
               ) : null}
-              <Text variant="body" color="text/secondary" tabularNums>
-                {`${preview.seats.length} ${preview.seats.length === 1 ? 'seat' : 'seats'} · ${seatsLabel}`}
-              </Text>
+              <View style={styles.summaryDetails}>
+                <Text variant="title-lg" color="text/primary">
+                  {title ?? 'Your booking'}
+                </Text>
+                {showing ? (
+                  <Text variant="body" color="text/secondary">
+                    {showing}
+                  </Text>
+                ) : null}
+                {cinemaScreenLine ? (
+                  <Text variant="body" color="text/secondary">
+                    {cinemaScreenLine}
+                  </Text>
+                ) : null}
+                <Text variant="body" color="text/secondary" tabularNums>
+                  {`${preview.seats.length} ${preview.seats.length === 1 ? 'seat' : 'seats'} · ${seatsLabel}`}
+                </Text>
+              </View>
             </View>
 
             <View style={[styles.card, cardSurfaceStyle, styles.priceCard]}>
@@ -664,6 +733,21 @@ const styles = StyleSheet.create({
     borderRadius: primitives['radius/lg'],
     borderWidth: primitives['border-width/default'],
     gap: primitives['space/2'],
+  },
+  summaryCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: primitives['space/3'],
+  },
+  posterThumb: {
+    width: primitives['size/thumb-width'],
+    height: primitives['size/thumb-height'],
+    borderRadius: primitives['radius/sm'],
+    borderWidth: primitives['border-width/default'],
+  },
+  summaryDetails: {
+    flex: 1,
+    gap: primitives['space/1'],
   },
   priceCard: {
     gap: primitives['space/3'],

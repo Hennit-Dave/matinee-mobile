@@ -79,3 +79,47 @@ export function classifyCancelError(error: unknown): CancelErrorOutcome {
   if (error.kind === 'not_found') return 'gone';
   return 'retry';
 }
+
+export type CheckoutScreenPhase = 'loading' | 'preview_error' | 'summary' | 'expired' | 'cancelled' | 'confirming';
+
+export type CheckoutBackAction = 'ignore' | 'cancel_then_back' | 'back' | 'leave_after_expiry' | 'go_home';
+
+/**
+ * Shared decision for the Checkout header back arrow and Android's hardware back button:
+ * - While Pay or a cancel is running: ignore both so no request races navigation.
+ * - On the summary with an open order: cancel first (exact same flow as Change seats).
+ * - On the summary with no open order: go back with the hold still running.
+ * - On ended-hold and cancelled-showing screens: match the button on that screen.
+ */
+export function resolveCheckoutBackAction(state: {
+  phase: CheckoutScreenPhase;
+  hasOpenOrder: boolean;
+  paying: boolean;
+  cancelling: boolean;
+}): CheckoutBackAction {
+  if (state.paying || state.cancelling) return 'ignore';
+  switch (state.phase) {
+    case 'expired':
+      return 'leave_after_expiry';
+    case 'cancelled':
+      return 'go_home';
+    case 'summary':
+      return state.hasOpenOrder ? 'cancel_then_back' : 'back';
+    default:
+      return 'back';
+  }
+}
+
+export function formatCinemaScreenLine(cinema?: string | null, screen?: string | null): string | null {
+  const c = cinema?.trim();
+  const s = screen?.trim();
+  if (c && s) return `${c} · ${s}`;
+  return c || s || null;
+}
+
+export function safePosterUrl(raw?: string | null): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) return trimmed;
+  return null;
+}

@@ -79,11 +79,21 @@ export default function SeatSelectionScreen() {
   const toast = useToast();
   const insets = useSafeAreaInsets();
 
-  const params = useLocalSearchParams<{ id?: string; title?: string; showing?: string }>();
+  const params = useLocalSearchParams<{
+    id?: string;
+    title?: string;
+    showing?: string;
+    cinema?: string;
+    screen?: string;
+    posterUrl?: string;
+  }>();
   const showtimeId = typeof params.id === 'string' ? params.id : '';
-  // The title and the showing are display-only, passed by the screen that linked here; a deep link has neither.
+  // Display-only context passed by the screen that linked here; a deep link may omit any of these.
   const title = typeof params.title === 'string' && params.title ? params.title : undefined;
   const showing = typeof params.showing === 'string' && params.showing ? params.showing : undefined;
+  const cinema = typeof params.cinema === 'string' && params.cinema ? params.cinema : undefined;
+  const screen = typeof params.screen === 'string' && params.screen ? params.screen : undefined;
+  const posterUrl = typeof params.posterUrl === 'string' && params.posterUrl ? params.posterUrl : undefined;
 
   const focused = useIsFocused();
   const pollActive = usePollActive();
@@ -266,6 +276,7 @@ export default function SeatSelectionScreen() {
       const checkoutShowing =
         showing ??
         (data ? composeSeatingSubtitle({ startsAt: data.startsAt, time: data.time, format: data.screen.format }) : undefined);
+      const checkoutScreen = screen ?? data?.screen.name;
       router.push({
         pathname: '/showtime/[id]/checkout',
         params: {
@@ -273,12 +284,15 @@ export default function SeatSelectionScreen() {
           seats: JSON.stringify(hold.seatIds),
           ...(title ? { title } : {}),
           ...(checkoutShowing ? { showing: checkoutShowing } : {}),
+          ...(cinema ? { cinema } : {}),
+          ...(checkoutScreen ? { screen: checkoutScreen } : {}),
+          ...(posterUrl ? { posterUrl } : {}),
         },
       } as unknown as Href);
       return;
     }
     controller.acquire(selectedIds);
-  }, [hold.phase, controller, selectedIds, router, showtimeId, hold.seatIds, title, showing, data]);
+  }, [hold.phase, controller, selectedIds, router, showtimeId, hold.seatIds, title, showing, cinema, screen, posterUrl, data]);
 
   const onChangeSeats = useCallback(() => {
     controller.release(); // gives the seats back; the picks stay, so they can be adjusted
