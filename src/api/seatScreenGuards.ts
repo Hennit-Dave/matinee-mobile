@@ -9,6 +9,16 @@ export function shouldShowExpirySheet(state: { phase: HoldPhase; focused: boolea
   return state.focused && state.phase === 'expired';
 }
 
+/** Only a focused seat screen may display the countdown pill (so Checkout never shows two at once). */
+export function shouldShowSeatCountdown(state: { phase: HoldPhase; focused: boolean; hasClock: boolean }): boolean {
+  return state.focused && (state.phase === 'expired' || (state.phase === 'held' && state.hasClock));
+}
+
+/** Only a focused seat screen may raise toast notices (so the seat screen stays quiet under Checkout). */
+export function shouldShowSeatToast(focused: boolean): boolean {
+  return focused;
+}
+
 export interface ShowtimeOpenGuard {
   /** Returns true the first time a showtime is opened until `reset()` is called (e.g. on refocus). */
   tryOpen(): boolean;
@@ -73,6 +83,14 @@ export const notifyHoldCompleted = defaultBus.notify;
  * so tapping "Go to Tickets", "Back to Home" or back while confirmation is slow never sends DELETE /holds.
  */
 export function onPaymentSheetSuccess(showtimeId: string, bus: HoldCompletionBus = defaultBus): void {
+  bus.notify(showtimeId);
+}
+
+/**
+ * Clears the underlying seat screen's hold controller after Checkout has already released/cancelled or handled
+ * expiry, so returning to seats shows an idle map with no second DELETE /holds and no duplicate expiry sheet.
+ */
+export function onCheckoutHoldReleased(showtimeId: string, bus: HoldCompletionBus = defaultBus): void {
   bus.notify(showtimeId);
 }
 

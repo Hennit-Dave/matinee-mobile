@@ -77,7 +77,20 @@ export type ApiErrorCode =
   | 'waiting_room_full'
   | 'server_busy'
   | 'idempotency_mismatch'
-  | 'payment_unavailable';
+  | 'payment_unavailable'
+  | 'price_changed'
+  | 'payment_in_progress'
+  | 'showtime_cancelled';
+
+/** Fresh pricing returned on `409 price_changed` so the checkout summary can update before retry. */
+export interface CheckoutPricing {
+  seatTotalCents: number;
+  seatTotalFormatted: string;
+  feeCents: number;
+  feeFormatted: string;
+  totalCents: number;
+  totalFormatted: string;
+}
 
 /** Which seat cap a `hold_limit_reached` hit: one install's own (`owner`) or everyone behind one address (`address`). */
 export type HoldLimitScope = 'owner' | 'address';
@@ -110,6 +123,8 @@ export interface ApiErrorBody {
     scope?: unknown;
     limit?: unknown;
     held?: unknown;
+    /** Only on `price_changed`: fresh server-computed breakdown. */
+    pricing?: unknown;
   };
 }
 
@@ -163,6 +178,8 @@ export class MovieApiError extends Error {
   readonly retryAfterSeconds?: number;
   /** Only on a `hold_limit_reached`: which cap, how high, how many held. */
   readonly holdLimit?: HoldLimit;
+  /** Only on `price_changed`: fresh server-computed pricing breakdown. */
+  readonly pricing?: CheckoutPricing;
 
   constructor(
     message: string,
@@ -174,6 +191,7 @@ export class MovieApiError extends Error {
       seatIds?: string[];
       retryAfterSeconds?: number;
       holdLimit?: HoldLimit;
+      pricing?: CheckoutPricing;
     }
   ) {
     super(message);
@@ -184,6 +202,7 @@ export class MovieApiError extends Error {
     this.seatIds = options.seatIds;
     this.retryAfterSeconds = options.retryAfterSeconds;
     this.holdLimit = options.holdLimit;
+    this.pricing = options.pricing;
     this.retryable =
       options.retryable ??
       (options.status === 503 ||
@@ -291,6 +310,35 @@ export function readHoldLimit(error: ApiErrorBody['error']): HoldLimit | undefin
   return { scope, limit, held };
 }
 
+function isWholeCentsValue(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+export function readPricing(error: ApiErrorBody['error']): CheckoutPricing | undefined {
+  if (error.code !== 'price_changed') return undefined;
+  const value = error.pricing;
+  if (typeof value !== 'object' || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    !isWholeCentsValue(record.seatTotalCents) ||
+    typeof record.seatTotalFormatted !== 'string' ||
+    !isWholeCentsValue(record.feeCents) ||
+    typeof record.feeFormatted !== 'string' ||
+    !isWholeCentsValue(record.totalCents) ||
+    typeof record.totalFormatted !== 'string'
+  ) {
+    return undefined;
+  }
+  return {
+    seatTotalCents: record.seatTotalCents,
+    seatTotalFormatted: record.seatTotalFormatted,
+    feeCents: record.feeCents,
+    feeFormatted: record.feeFormatted,
+    totalCents: record.totalCents,
+    totalFormatted: record.totalFormatted,
+  };
+}
+
 function isApiErrorBody(value: unknown): value is ApiErrorBody {
   if (typeof value !== 'object' || value === null) return false;
   const err = (value as { error?: unknown }).error;
@@ -392,6 +440,7 @@ export async function fetchApiJson<T>(
         seatIds: readSeatIds(body.error.seatIds),
         retryAfterSeconds: parseRetryAfter(res.headers.get('Retry-After')),
         holdLimit: readHoldLimit(body.error),
+        pricing: readPricing(body.error),
       });
     }
     throw new MovieApiError('Movie request failed.', {
