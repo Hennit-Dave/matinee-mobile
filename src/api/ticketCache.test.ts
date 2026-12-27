@@ -5,6 +5,7 @@ import {
   fetchWithTimeout,
   formatSavedAt,
   hasSafeQrQuietZone,
+  mergeMissingSavedTickets,
   mergeTicketTitle,
   QR_CARD_PADDING,
   QR_QUIET_ZONE,
@@ -278,4 +279,44 @@ test('formatSavedAt returns a readable timestamp label', () => {
 test('QR white margin is at least 4 modules on every side for a UUID at ECC M', () => {
   assert.equal(hasSafeQrQuietZone(QR_CARD_PADDING + QR_QUIET_ZONE, QR_SIZE), true);
   assert.equal(hasSafeQrQuietZone(8, QR_SIZE), false);
+});
+
+test('mergeMissingSavedTickets adds missing saved tickets without changing existing, Past, or Confirming ones', () => {
+  const existingUpcoming = makeTicket({
+    reference: '11111111-1111-4111-8111-111111111111',
+    movieTitle: 'Existing Title',
+  });
+  const confirming = makeTicket({
+    reference: '22222222-2222-4222-8222-222222222222',
+    status: 'requires_payment',
+    movieTitle: 'Confirming Film',
+  });
+  const past = makeTicket({
+    reference: '33333333-3333-4333-8333-333333333333',
+    startsAt: PAST,
+    movieTitle: 'Past Film',
+  });
+  const newlyBooked = makeTicket({
+    reference: '44444444-4444-4444-8444-444444444444',
+    movieTitle: 'Newly Booked Film',
+  });
+  const duplicateWithDifferentTitle = makeTicket({
+    reference: existingUpcoming.reference,
+    movieTitle: 'Older Cached Title',
+  });
+
+  const current = [existingUpcoming, confirming, past];
+  const merged = mergeMissingSavedTickets(current, [duplicateWithDifferentTitle, newlyBooked]);
+
+  assert.deepEqual(merged.addedRefs, [newlyBooked.reference]);
+  assert.equal(merged.tickets.length, 4);
+  assert.equal(merged.tickets[0], existingUpcoming, 'existing ticket is not duplicated or changed');
+  assert.equal(merged.tickets[1], confirming, 'Confirming ticket stays untouched');
+  assert.equal(merged.tickets[2], past, 'Past ticket stays untouched');
+  assert.equal(merged.tickets[3], newlyBooked, 'missing saved ticket is added');
+
+  // When nothing is missing, the original array reference is returned untouched.
+  const unchanged = mergeMissingSavedTickets(current, [duplicateWithDifferentTitle]);
+  assert.deepEqual(unchanged.addedRefs, []);
+  assert.equal(unchanged.tickets, current);
 });

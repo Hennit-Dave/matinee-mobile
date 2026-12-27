@@ -75,6 +75,32 @@ export function mergeTicketTitle(incoming: TicketItem, existing: TicketItem | nu
   return incoming;
 }
 
+/**
+ * Adds any saved ticket whose reference is missing from the list already on screen, leaving every
+ * existing item (including Past and Confirming tickets) untouched and returning the same array when
+ * nothing is missing.
+ */
+export function mergeMissingSavedTickets(
+  current: readonly TicketItem[],
+  saved: readonly TicketItem[]
+): { tickets: TicketItem[]; addedRefs: string[] } {
+  const seen = new Set(current.map((item) => item.reference));
+  const added: TicketItem[] = [];
+  const addedRefs: string[] = [];
+
+  for (const ticket of saved) {
+    if (seen.has(ticket.reference)) continue;
+    seen.add(ticket.reference);
+    added.push(ticket);
+    addedRefs.push(ticket.reference);
+  }
+
+  if (added.length === 0) {
+    return { tickets: current as TicketItem[], addedRefs };
+  }
+  return { tickets: [...current, ...added], addedRefs };
+}
+
 /** Thrown by `fetchWithTimeout` when its own timer fires, regardless of how the underlying fetch reports abort. */
 export class RequestTimeoutError extends Error {
   constructor(message = 'The request timed out.') {

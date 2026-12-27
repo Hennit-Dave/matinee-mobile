@@ -7,6 +7,7 @@ import { requireBaseUrl } from '../../api/requireBaseUrl';
 import { formatTicketDate, formatTicketSeats } from '../../api/ticket';
 import {
   fetchWithTimeout,
+  mergeMissingSavedTickets,
   mergeTicketTitle,
   refreshBannerMessage,
   shouldShowTicketSegments,
@@ -104,8 +105,8 @@ export default function Tickets() {
     const cachedByRef = new Map(cached.map((entry) => [entry.ticket.reference, entry.ticket]));
     const latestSavedAt = cached.reduce((max, entry) => Math.max(max, entry.savedAt), 0);
 
-    // Show the saved copy only when there is no list on screen yet (otherwise keep the current
-    // full list — including Past and Confirming tickets — untouched while refreshing behind it).
+    // Show the saved copy only when there is no list on screen yet. Otherwise leave the current
+    // full list untouched and add any newly saved ticket (e.g. booked just before losing signal).
     if (!hasListRef.current) {
       if (cached.length > 0) {
         const savedTickets = cached.map((entry) => entry.ticket);
@@ -117,6 +118,16 @@ export default function Tickets() {
         setPhase('ready');
       } else {
         setPhase('loading');
+      }
+    } else if (cached.length > 0) {
+      const mergedCached = mergeMissingSavedTickets(
+        currentTicketsRef.current,
+        cached.map((entry) => entry.ticket)
+      );
+      if (mergedCached.addedRefs.length > 0) {
+        currentTicketsRef.current = mergedCached.tickets;
+        setTickets(mergedCached.tickets);
+        setSavedRefs((prev) => new Set([...prev, ...mergedCached.addedRefs]));
       }
     }
 
