@@ -72,6 +72,8 @@ export interface HoldController {
   acquire(seatIds: readonly string[]): void;
   /** "Change seats": give the hold back at once and return to `idle`. Only meaningful while `held`. */
   release(): void;
+  /** Payment confirmed: finish the hold locally (stop timers, clear tracking, never expire or release). */
+  complete(): void;
   /** After the expiry sheet: back to `idle`. */
   chooseAgain(): void;
   /** Ends the hold if its time is up. Called by a timer and when the app returns to the foreground. */
@@ -89,6 +91,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export function createHoldController(deps: HoldDeps): HoldController {
   let state: HoldState = IDLE;
   let attached = true;
+  let completed = false;
   let outcomeSeq = 0;
   /** Do not send another hold before this moment on the monotonic clock (the server's `Retry-After`). */
   let gateUntilMono = 0;
@@ -155,6 +158,10 @@ export function createHoldController(deps: HoldDeps): HoldController {
       response = await deps.acquire(seatIds);
     } catch (error) {
       requestInFlight = false;
+      if (completed) {
+        maybeHeld.clear();
+        return;
+      }
       const failure = classifyHoldError(error);
       if (!failure.maybeHeld) for (const id of added) maybeHeld.delete(id);
 
@@ -181,6 +188,10 @@ export function createHoldController(deps: HoldDeps): HoldController {
     }
 
     requestInFlight = false;
+    if (completed) {
+      maybeHeld.clear();
+      return;
+    }
     if (!attached) {
       // The user left while the request was in flight and it succeeded: give the seats straight back.
       releaseQuietly([...response.seatIds, ...maybeHeld]);
@@ -206,6 +217,7 @@ export function createHoldController(deps: HoldDeps): HoldController {
 
     acquire(seatIds) {
       if (!attached || state.phase !== 'idle' || seatIds.length === 0) return;
+      completed = false;
       const ids = [...seatIds];
       setState({ phase: 'acquiring', seatIds: ids, clock: null, outcome: state.outcome });
 
@@ -227,6 +239,13 @@ export function createHoldController(deps: HoldDeps): HoldController {
       clearTimers();
       setState({ phase: 'idle', seatIds: [], clock: null, outcome: state.outcome });
       releaseQuietly(toRelease);
+    },
+
+    complete() {
+      completed = true;
+      maybeHeld.clear();
+      clearTimers();
+      setState({ phase: 'idle', seatIds: [], clock: null, outcome: state.outcome });
     },
 
     chooseAgain() {
@@ -251,6 +270,7 @@ export function createHoldController(deps: HoldDeps): HoldController {
 
     attach() {
       attached = true;
+      completed = false;
     },
   };
 }

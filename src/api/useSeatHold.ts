@@ -5,6 +5,7 @@ import { readClock } from './holdClock';
 import { createHoldController, type HoldController, type HoldState } from './holdMachine';
 import { acquireHold, releaseHold } from './holds';
 import { requireBaseUrl } from './requireBaseUrl';
+import { registerHoldCompletion } from './seatScreenGuards';
 
 export interface UseSeatHoldResult {
   state: HoldState;
@@ -41,8 +42,12 @@ export function useSeatHold(showtimeId: string): UseSeatHoldResult {
 
   useEffect(() => {
     controller.attach();
-    return () => controller.detach();
-  }, [controller]);
+    const unregister = registerHoldCompletion(showtimeId, () => controller.complete());
+    return () => {
+      unregister();
+      controller.detach();
+    };
+  }, [controller, showtimeId]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {

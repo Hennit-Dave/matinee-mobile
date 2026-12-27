@@ -7,6 +7,7 @@ import { acquireCheckout, checkoutFailureMessage, idempotencyKeyFor } from '../.
 import { getClientId } from '../../../api/clientIdNative';
 import { refundReasonCopy } from '../../../api/refundCopy';
 import { usePaymentConfirmation } from '../../../api/usePaymentConfirmation';
+import { onPaymentSheetSuccess, openTicketAfterBooking } from '../../../api/seatScreenGuards';
 import { Button, Card, EmptyState, Icon, Skeleton, Text } from '../../../components';
 import * as haptics from '../../../lib/haptics';
 import { classifyPaymentSheetError, MERCHANT_DISPLAY_NAME, readStripePublishableKey } from '../../../lib/stripe';
@@ -111,6 +112,9 @@ export default function CheckoutScreen() {
       const { error: presentError } = await presentPaymentSheet();
       const outcome = classifyPaymentSheetError(presentError);
       if (outcome === 'success') {
+        // Finish the hold before waiting for webhook confirmation so leaving during a slow
+        // confirmation never sends DELETE /holds for seats that have already been paid for.
+        onPaymentSheetSuccess(showtimeId);
         setPhase('confirming');
         confirmationController.start(checkout.reference);
       } else if (outcome === 'canceled') {
@@ -137,7 +141,7 @@ export default function CheckoutScreen() {
   useEffect(() => {
     if (confirmation.phase === 'succeeded') {
       haptics.success();
-      router.replace({ pathname: '/ticket/[reference]', params: { reference: confirmation.reference } } as unknown as Href);
+      openTicketAfterBooking(router as Parameters<typeof openTicketAfterBooking>[0], confirmation.reference);
     } else if (confirmation.phase === 'refunded') {
       haptics.warning();
     }

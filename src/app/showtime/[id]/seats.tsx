@@ -1,4 +1,4 @@
-import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,6 +12,7 @@ import {
   type SeatNotice,
 } from '../../../api/seatNotices';
 import { NO_SEATS_MESSAGE, isShowtimeId, quietRejoinStatus } from '../../../api/seats';
+import { shouldShowExpirySheet } from '../../../api/seatScreenGuards';
 import { useClockSeconds } from '../../../api/useClockSeconds';
 import { usePollActive } from '../../../api/usePollActive';
 import { useSeatHold } from '../../../api/useSeatHold';
@@ -84,6 +85,7 @@ export default function SeatSelectionScreen() {
   const title = typeof params.title === 'string' && params.title ? params.title : undefined;
   const showing = typeof params.showing === 'string' && params.showing ? params.showing : undefined;
 
+  const focused = useIsFocused();
   const pollActive = usePollActive();
   // An id that is not a showing has no line to stand in: the room stays out of it and the screen shows what it always did.
   const standsInLine = isShowtimeId(showtimeId);
@@ -451,8 +453,12 @@ export default function SeatSelectionScreen() {
         </View>
       </View>
 
-      {/* Figma 57:11576: the hold ran out. One clear next step. */}
-      <BottomSheet visible={hold.phase === 'expired'} onClose={onChooseAgain} accessibilityLabel="Your seats were released">
+      {/* Figma 57:11576: the hold ran out. One clear next step. Only shown when this seat screen is focused. */}
+      <BottomSheet
+        visible={shouldShowExpirySheet({ phase: hold.phase, focused })}
+        onClose={onChooseAgain}
+        accessibilityLabel="Your seats were released"
+      >
         <View style={styles.sheetBody}>
           <View style={styles.sheetText}>
             <Text variant="title" color="text/primary" accessibilityRole="header">
