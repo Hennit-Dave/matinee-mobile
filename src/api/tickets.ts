@@ -77,25 +77,34 @@ export interface TicketBadge {
   tone: TicketBadgeTone;
 }
 
+/** Keep tickets in Upcoming (and saved offline) for 6 hours after start so late arrivals keep their ticket. */
+export const TICKET_UPCOMING_GRACE_MS = 6 * 60 * 60 * 1000;
+
+export function isStillInUpcomingWindow(startsAt: string, now: number): boolean {
+  const startMs = new Date(startsAt).getTime();
+  return Number.isFinite(startMs) && startMs + TICKET_UPCOMING_GRACE_MS >= now;
+}
+
 /** A refunded ticket is never "upcoming" — its show is gone even when the date is still ahead. */
 export function isUpcomingTicket(status: TicketStatus, startsAt: string, now: number): boolean {
   if (status === 'refunded') return false;
-  return new Date(startsAt).getTime() >= now;
+  return isStillInUpcomingWindow(startsAt, now);
 }
 
 /** The badge word carries the meaning; the tone only reinforces it. */
 export function ticketBadge(status: TicketStatus, startsAt: string, now: number): TicketBadge {
   if (status === 'refunded') return { label: 'Refunded', tone: 'warning' };
   if (status === 'requires_payment') return { label: 'Confirming', tone: 'info' };
-  return new Date(startsAt).getTime() >= now ? { label: 'Ready', tone: 'success' } : { label: 'Watched', tone: 'neutral' };
+  return isStillInUpcomingWindow(startsAt, now) ? { label: 'Ready', tone: 'success' } : { label: 'Watched', tone: 'neutral' };
 }
 
 /**
- * The per-card note, varying by status (Figma 63:14006). `null` for a Watched (past, succeeded) ticket, where the
- * badge stands alone. The refund note stays generic on purpose: we don't promise a timeframe we can't guarantee.
+ * The per-card note, varying by status (Figma 63:14006). `null` for a Watched (past, succeeded) ticket, and
+ * `null` for an upcoming succeeded ticket unless it really was saved on this phone (`saved === true`).
+ * The refund note stays generic on purpose: we don't promise a timeframe we can't guarantee.
  */
-export function ticketNote(status: TicketStatus, startsAt: string, now: number): string | null {
+export function ticketNote(status: TicketStatus, startsAt: string, now: number, saved = false): string | null {
   if (status === 'refunded') return 'Refund on its way';
   if (status === 'requires_payment') return 'Ticket appears here soon';
-  return new Date(startsAt).getTime() >= now ? 'Saved on this phone' : null;
+  return isStillInUpcomingWindow(startsAt, now) && saved ? 'Saved on this phone' : null;
 }

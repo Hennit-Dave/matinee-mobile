@@ -9,26 +9,30 @@ import { fetchOrderStatus, type OrderStatusResponse } from '../../api/orderStatu
 import { refundReasonCopy } from '../../api/refundCopy';
 import { requireBaseUrl } from '../../api/requireBaseUrl';
 import { displayReference, formatTicketDate, formatTicketSeats } from '../../api/ticket';
+import {
+  fetchWithTimeout,
+  mergeTicketTitle,
+  orderStatusToTicketItem,
+  QR_CARD_PADDING,
+  QR_QUIET_ZONE,
+  QR_SIZE,
+  refreshBannerMessage,
+  savedTicketToOrderStatus,
+  TICKET_FETCH_TIMEOUT_MS,
+  ticketStepsFor,
+} from '../../api/ticketCache';
+import { ticketCache } from '../../api/ticketCacheNative';
 import { Button, EmptyState, Icon, Logo, Skeleton, Text } from '../../components';
 import { useTheme } from '../../theme';
 import { primitives } from '../../tokens/tokens';
 
 /**
  * The QR ticket after a confirmed booking (D4.6, ADR 0019). The reference is the ONLY thing the QR encodes —
- * it is a non-sensitive order id; the secret key never leaves the server. The ticket is read from
- * `GET /orders/:reference` (owner-scoped), so a deep link with someone else's reference shows "not found".
+ * it is a non-sensitive order id; the secret key never leaves the server. Saved upcoming tickets show straight
+ * away with zero flash, then refresh behind the scenes with a 10-second timeout.
  */
 
 type TicketStatus = 'loading' | 'ready' | 'not_found' | 'error';
-
-/** The QR's ~177dp size (Figma 59:3968). A dimension, not a token. */
-const QR_SIZE = 177;
-
-const AT_THE_CINEMA_STEPS = [
-  'Show this code at the door.',
-  'It works without a signal. It is saved on this phone.',
-  'One scan lets everyone in this booking through.',
-] as const;
 
 export default function TicketScreen() {
   const router = useRouter();
@@ -38,6 +42,8 @@ export default function TicketScreen() {
 
   const [status, setStatus] = useState<TicketStatus>('loading');
   const [ticket, setTicket] = useState<OrderStatusResponse | null>(null);
+  const [savedOnPhone, setSavedOnPhone] = useState(false);
+  const [refreshBanner, setRefreshBanner] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -47,15 +53,68 @@ export default function TicketScreen() {
         setStatus('not_found');
         return;
       }
-      setStatus('loading');
+      const currentNow = Date.now();
+
+      // 1. Show any saved copy immediately with no loading flash.
+      const cached = await ticketCache.readSavedTicket(reference, currentNow);
+      if (cancelled) return;
+
+      if (cached) {
+        setTicket(savedTicketToOrderStatus(cached));
+        setSavedOnPhone(true);
+        setStatus('ready');
+      } else {
+        setStatus('loading');
+      }
+
+      // 2. Refresh behind it with a 10-second timeout.
       try {
-        const result = await fetchOrderStatus(reference, await getClientId(), undefined, requireBaseUrl());
+        const result = await fetchWithTimeout(
+          async (signal) => fetchOrderStatus(reference, await getClientId(), signal, requireBaseUrl()),
+          TICKET_FETCH_TIMEOUT_MS
+        );
         if (cancelled) return;
-        setTicket(result);
+
+        const cacheable = orderStatusToTicketItem(result);
+        if (cacheable) {
+          const merged = mergeTicketTitle(cacheable, cached?.ticket);
+          const saved = await ticketCache.saveTicket(merged, currentNow);
+          if (cancelled) return;
+          setSavedOnPhone(saved);
+          setTicket({
+            ...result,
+            ticket: {
+              ...result.ticket!,
+              movieTitle: merged.movieTitle,
+            },
+          });
+        } else {
+          // Server reports refunded, failed, or no ticket: remove the saved copy and update the view.
+          await ticketCache.removeTicket(reference);
+          if (cancelled) return;
+          setSavedOnPhone(false);
+          setTicket(result);
+        }
+        setRefreshBanner(null);
         setStatus('ready');
       } catch (error) {
         if (cancelled) return;
-        setStatus(error instanceof MovieApiError && error.kind === 'not_found' ? 'not_found' : 'error');
+        if (error instanceof MovieApiError && error.kind === 'not_found') {
+          await ticketCache.removeTicket(reference);
+          if (cancelled) return;
+          setSavedOnPhone(false);
+          setRefreshBanner(null);
+          setStatus('not_found');
+          return;
+        }
+        if (cached) {
+          setRefreshBanner(refreshBannerMessage(error, cached.savedAt, currentNow));
+          setStatus('ready');
+        } else {
+          setSavedOnPhone(false);
+          setRefreshBanner(null);
+          setStatus('error');
+        }
       }
     })();
     return () => {
@@ -63,15 +122,14 @@ export default function TicketScreen() {
     };
   }, [reference, attempt]);
 
-  // From checkout there is no history (the modal is replaced), so no back control; from Tickets the chevron shows.
+  // From checkout (dismissAll + push), `(tabs)` sits underneath so the back chevron returns to the tabs.
   const canGoBack = router.canGoBack();
   const goBack = useCallback(() => router.back(), [router]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const goToTickets = () => router.navigate('/tickets' as Href);
 
-  // A refunded order carries the server's reason; the non-succeeded state tailors its copy to it (e.g. a cancelled
-  // showing). A failed / still-pending order has no reason and keeps the generic "wasn't confirmed" line.
   const refunded = ticket && ticket.status === 'refunded' ? refundReasonCopy(ticket.refundReason) : null;
+  const steps = ticketStepsFor(savedOnPhone);
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors['surface/default'] }]} edges={['top', 'bottom']}>
@@ -120,6 +178,25 @@ export default function TicketScreen() {
       {status === 'ready' && ticket?.ticket ? (
         <>
           <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
+            {refreshBanner !== null ? (
+              <View
+                style={[
+                  styles.offlineBanner,
+                  { backgroundColor: colors['surface/raised'], borderColor: colors['border/default'] },
+                ]}
+              >
+                <Icon name="info" size="md" color="text/secondary" />
+                <Text variant="caption" color="text/secondary" style={styles.offlineText}>
+                  {refreshBanner}
+                </Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={retry}>
+                  <Text variant="caption" color="text/primary">
+                    Try again
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+
             <View style={styles.heading}>
               <Text variant="title-lg" color="text/primary" accessibilityRole="header">
                 You&apos;re going
@@ -140,13 +217,16 @@ export default function TicketScreen() {
               </View>
 
               <View style={styles.qrWrap} accessible accessibilityLabel="Ticket QR code">
-                <QRCode
-                  value={reference}
-                  size={QR_SIZE}
-                  color={colors['qr/foreground']}
-                  backgroundColor={colors['qr/background']}
-                  ecl="M"
-                />
+                <View style={[styles.qrCard, { backgroundColor: colors['qr/background'] }]}>
+                  <QRCode
+                    value={reference}
+                    size={QR_SIZE}
+                    quietZone={QR_QUIET_ZONE}
+                    color={colors['qr/foreground']}
+                    backgroundColor={colors['qr/background']}
+                    ecl="M"
+                  />
+                </View>
               </View>
 
               <View style={[styles.perforation, { borderTopColor: colors['border/default'] }]} />
@@ -185,7 +265,7 @@ export default function TicketScreen() {
               <Text variant="title" color="text/primary" accessibilityRole="header">
                 At the cinema
               </Text>
-              {AT_THE_CINEMA_STEPS.map((step, index) => (
+              {steps.map((step, index) => (
                 <View key={step} style={styles.step}>
                   <View style={[styles.stepNumber, { borderColor: colors['border/default'] }]}>
                     <Text variant="caption" color="text/secondary">
@@ -243,6 +323,18 @@ const styles = StyleSheet.create({
     padding: primitives['space/4'],
     gap: primitives['space/4'],
   },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: primitives['space/2'],
+    paddingHorizontal: primitives['space/3'],
+    paddingVertical: primitives['space/2'],
+    borderRadius: primitives['radius/md'],
+    borderWidth: primitives['border-width/default'],
+  },
+  offlineText: {
+    flex: 1,
+  },
   heading: {
     gap: primitives['space/1'],
   },
@@ -258,6 +350,10 @@ const styles = StyleSheet.create({
   qrWrap: {
     alignItems: 'center',
     paddingVertical: primitives['space/4'],
+  },
+  qrCard: {
+    padding: QR_CARD_PADDING,
+    borderRadius: primitives['radius/md'],
   },
   perforation: {
     borderTopWidth: primitives['border-width/default'],
