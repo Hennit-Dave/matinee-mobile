@@ -1,12 +1,16 @@
 import { primitives } from '../tokens/tokens';
+import { MovieApiError } from './movies';
 import type { OrderStatusResponse } from './orderStatus';
-import { isTicketItem, type TicketItem } from './tickets';
+import { isStillInUpcomingWindow, isTicketItem, TICKET_UPCOMING_GRACE_MS, type TicketItem } from './tickets';
 
 /**
  * Offline cache for upcoming confirmed tickets (pure logic, unit-tested with `node --test`).
  * Native wiring (`ticketCacheNative.ts`) backs this with `expo-secure-store` (one key per ticket so we stay
  * well under Android/iOS's ~2 KB per-key limit). No new native module required.
  */
+
+export const TICKET_CACHE_GRACE_MS = TICKET_UPCOMING_GRACE_MS;
+export const TICKET_FETCH_TIMEOUT_MS = 10_000;
 
 export const TICKETS_INDEX_KEY = 'matinee.tickets.index';
 export const ticketStorageKey = (reference: string) => `matinee.ticket.${reference}`;
@@ -59,8 +63,37 @@ function isSavedTicket(value: unknown): value is SavedTicket {
 
 export function isCacheableTicket(ticket: Pick<TicketItem, 'status' | 'startsAt'>, now: number): boolean {
   if (ticket.status !== 'succeeded') return false;
-  const startMs = new Date(ticket.startsAt).getTime();
-  return Number.isFinite(startMs) && startMs >= now;
+  return isStillInUpcomingWindow(ticket.startsAt, now);
+}
+
+/** Never overwrite a known non-empty film title with an empty one (e.g. when TMDB is down). */
+export function mergeTicketTitle(incoming: TicketItem, existing: TicketItem | null | undefined): TicketItem {
+  if (incoming.movieTitle.trim().length > 0) return incoming;
+  if (existing && existing.movieTitle.trim().length > 0) {
+    return { ...incoming, movieTitle: existing.movieTitle };
+  }
+  return incoming;
+}
+
+/** Runs a fetch with an AbortController timeout so a hanging weak signal falls back cleanly. */
+export async function fetchWithTimeout<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number = TICKET_FETCH_TIMEOUT_MS
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await run(controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Say "You’re offline" only when there is no connection; otherwise say "Couldn’t refresh". */
+export function refreshBannerMessage(error: unknown, savedAt: number, now = Date.now()): string {
+  const isOffline = error instanceof MovieApiError && error.kind === 'network_error';
+  const prefix = isOffline ? 'You’re offline' : 'Couldn’t refresh';
+  return `${prefix} · ${formatSavedAt(savedAt, now)}`;
 }
 
 function parseIndex(raw: string | null): string[] {
@@ -130,7 +163,9 @@ export function createTicketCache(storage: TicketCacheStorage | null): TicketCac
       await removeTicket(ticket.reference);
       return false;
     }
-    const payload: SavedTicket = { ticket, savedAt: now };
+    const existing = parseSavedTicket(await safeRead(storage, ticketStorageKey(ticket.reference)));
+    const merged = mergeTicketTitle(ticket, existing?.ticket);
+    const payload: SavedTicket = { ticket: merged, savedAt: now };
     const wrote = await safeWrite(storage, ticketStorageKey(ticket.reference), JSON.stringify(payload));
     if (!wrote) return false;
 
@@ -147,7 +182,9 @@ export function createTicketCache(storage: TicketCacheStorage | null): TicketCac
 
     for (const item of items) {
       if (!isCacheableTicket(item, now)) continue;
-      const payload: SavedTicket = { ticket: item, savedAt: now };
+      const previous = parseSavedTicket(await safeRead(storage, ticketStorageKey(item.reference)));
+      const merged = mergeTicketTitle(item, previous?.ticket);
+      const payload: SavedTicket = { ticket: merged, savedAt: now };
       const wrote = await safeWrite(storage, ticketStorageKey(item.reference), JSON.stringify(payload));
       if (wrote) savedRefs.add(item.reference);
     }

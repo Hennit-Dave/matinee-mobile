@@ -2,14 +2,20 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   createTicketCache,
+  fetchWithTimeout,
   formatSavedAt,
   hasSafeQrQuietZone,
+  mergeTicketTitle,
   QR_CARD_PADDING,
   QR_QUIET_ZONE,
   QR_SIZE,
+  refreshBannerMessage,
+  TICKET_CACHE_GRACE_MS,
+  TICKET_FETCH_TIMEOUT_MS,
   ticketStepsFor,
   type TicketCacheStorage,
 } from './ticketCache';
+import { MovieApiError } from './movies';
 import type { TicketItem } from './tickets';
 
 const NOW = Date.parse('2026-12-27T14:05:00.000Z');
@@ -129,14 +135,83 @@ test('if saving fails, saveTicket returns false and syncTickets does not claim t
   assert.equal(await cache.readSavedTicket(failingRef, NOW), null);
 });
 
-test('readSavedTicket drops tickets once their showing has passed', async () => {
+test('ticket stays saved and readable offline until 6 hours after start (1 min before, 5 min after, 7 hr after)', async () => {
   const storage = memoryStorage();
   const cache = createTicketCache(storage);
-  const ticket = makeTicket({ startsAt: '2026-12-27T15:00:00.000Z' });
+  const startIso = '2026-12-27T15:00:00.000Z';
+  const startMs = Date.parse(startIso);
+  const ticket = makeTicket({ startsAt: startIso });
 
-  await cache.saveTicket(ticket, NOW);
-  assert.ok(await cache.readSavedTicket(ticket.reference, Date.parse('2026-12-27T14:59:59.000Z')));
-  assert.equal(await cache.readSavedTicket(ticket.reference, Date.parse('2026-12-27T15:00:01.000Z')), null);
+  assert.equal(TICKET_CACHE_GRACE_MS, 6 * 60 * 60 * 1000);
+  await cache.saveTicket(ticket, startMs - 60 * 60_000);
+
+  // 1 minute before start: kept & readable offline.
+  assert.ok(await cache.readSavedTicket(ticket.reference, startMs - 60_000));
+  assert.equal((await cache.readAllSavedTickets(startMs - 60_000)).length, 1);
+
+  // 5 minutes after start (late arrival): still kept & readable offline.
+  assert.ok(await cache.readSavedTicket(ticket.reference, startMs + 5 * 60_000));
+  assert.equal((await cache.readAllSavedTickets(startMs + 5 * 60_000)).length, 1);
+
+  // 7 hours after start: pruned and no longer returned.
+  assert.equal(await cache.readSavedTicket(ticket.reference, startMs + 7 * 60 * 60_000), null);
+  assert.equal((await cache.readAllSavedTickets(startMs + 7 * 60 * 60_000)).length, 0);
+});
+
+test('fetchWithTimeout aborts a request that never answers', async () => {
+  assert.equal(TICKET_FETCH_TIMEOUT_MS, 10_000);
+  let aborted = false;
+  await assert.rejects(
+    fetchWithTimeout(
+      (signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            aborted = true;
+            const err = new Error('The operation was aborted.');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+      25
+    ),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  assert.equal(aborted, true);
+});
+
+test('refreshBannerMessage says You are offline only for network_error, otherwise Couldn not refresh', () => {
+  const savedAt = Date.parse('2026-12-27T14:05:00.000Z');
+  const now = Date.parse('2026-12-27T14:15:00.000Z');
+
+  assert.match(
+    refreshBannerMessage(new MovieApiError('offline', { status: 0, kind: 'network_error' }), savedAt, now),
+    /^You’re offline · Last updated /
+  );
+  assert.match(
+    refreshBannerMessage(new MovieApiError('boom', { status: 500, kind: 'internal_error' }), savedAt, now),
+    /^Couldn’t refresh · Last updated /
+  );
+  const timeoutErr = new Error('The operation was aborted.');
+  timeoutErr.name = 'AbortError';
+  assert.match(refreshBannerMessage(timeoutErr, savedAt, now), /^Couldn’t refresh · Last updated /);
+  assert.match(refreshBannerMessage(new Error('unexpected'), savedAt, now), /^Couldn’t refresh · Last updated /);
+});
+
+test('saveTicket and syncTickets never overwrite a saved film title with an empty one', async () => {
+  const storage = memoryStorage();
+  const cache = createTicketCache(storage);
+  const original = makeTicket({ movieTitle: 'The Lantern Road' });
+  await cache.saveTicket(original, NOW);
+
+  const emptyTitle = makeTicket({ movieTitle: '   ' });
+  assert.equal(mergeTicketTitle(emptyTitle, original).movieTitle, 'The Lantern Road');
+  assert.equal(mergeTicketTitle(makeTicket({ movieTitle: 'New Title' }), original).movieTitle, 'New Title');
+
+  await cache.saveTicket(emptyTitle, NOW + 1_000);
+  assert.equal((await cache.readSavedTicket(original.reference, NOW + 1_000))?.ticket.movieTitle, 'The Lantern Road');
+
+  await cache.syncTickets([emptyTitle], NOW + 2_000);
+  assert.equal((await cache.readSavedTicket(original.reference, NOW + 2_000))?.ticket.movieTitle, 'The Lantern Road');
 });
 
 test('ticketStepsFor includes the offline line only when the ticket really is saved', () => {

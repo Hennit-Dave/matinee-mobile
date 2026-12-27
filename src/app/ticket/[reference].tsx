@@ -10,12 +10,15 @@ import { refundReasonCopy } from '../../api/refundCopy';
 import { requireBaseUrl } from '../../api/requireBaseUrl';
 import { displayReference, formatTicketDate, formatTicketSeats } from '../../api/ticket';
 import {
-  formatSavedAt,
+  fetchWithTimeout,
+  mergeTicketTitle,
   orderStatusToTicketItem,
   QR_CARD_PADDING,
   QR_QUIET_ZONE,
   QR_SIZE,
+  refreshBannerMessage,
   savedTicketToOrderStatus,
+  TICKET_FETCH_TIMEOUT_MS,
   ticketStepsFor,
 } from '../../api/ticketCache';
 import { ticketCache } from '../../api/ticketCacheNative';
@@ -25,8 +28,8 @@ import { primitives } from '../../tokens/tokens';
 
 /**
  * The QR ticket after a confirmed booking (D4.6, ADR 0019). The reference is the ONLY thing the QR encodes —
- * it is a non-sensitive order id; the secret key never leaves the server. Upcoming confirmed tickets are cached
- * in `expo-secure-store` so they open offline with their QR code and last-updated timestamp.
+ * it is a non-sensitive order id; the secret key never leaves the server. Saved upcoming tickets show straight
+ * away with zero flash, then refresh behind the scenes with a 10-second timeout.
  */
 
 type TicketStatus = 'loading' | 'ready' | 'not_found' | 'error';
@@ -40,7 +43,7 @@ export default function TicketScreen() {
   const [status, setStatus] = useState<TicketStatus>('loading');
   const [ticket, setTicket] = useState<OrderStatusResponse | null>(null);
   const [savedOnPhone, setSavedOnPhone] = useState(false);
-  const [offlineSavedAt, setOfflineSavedAt] = useState<number | null>(null);
+  const [refreshBanner, setRefreshBanner] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -50,23 +53,49 @@ export default function TicketScreen() {
         setStatus('not_found');
         return;
       }
-      setStatus('loading');
       const currentNow = Date.now();
+
+      // 1. Show any saved copy immediately with no loading flash.
+      const cached = await ticketCache.readSavedTicket(reference, currentNow);
+      if (cancelled) return;
+
+      if (cached) {
+        setTicket(savedTicketToOrderStatus(cached));
+        setSavedOnPhone(true);
+        setStatus('ready');
+      } else {
+        setStatus('loading');
+      }
+
+      // 2. Refresh behind it with a 10-second timeout.
       try {
-        const result = await fetchOrderStatus(reference, await getClientId(), undefined, requireBaseUrl());
+        const result = await fetchWithTimeout(
+          async (signal) => fetchOrderStatus(reference, await getClientId(), signal, requireBaseUrl()),
+          TICKET_FETCH_TIMEOUT_MS
+        );
         if (cancelled) return;
+
         const cacheable = orderStatusToTicketItem(result);
         if (cacheable) {
-          const saved = await ticketCache.saveTicket(cacheable, currentNow);
+          const merged = mergeTicketTitle(cacheable, cached?.ticket);
+          const saved = await ticketCache.saveTicket(merged, currentNow);
           if (cancelled) return;
           setSavedOnPhone(saved);
+          setTicket({
+            ...result,
+            ticket: {
+              ...result.ticket!,
+              movieTitle: merged.movieTitle,
+            },
+          });
         } else {
+          // Server reports refunded, failed, or no ticket: remove the saved copy and update the view.
           await ticketCache.removeTicket(reference);
           if (cancelled) return;
           setSavedOnPhone(false);
+          setTicket(result);
         }
-        setOfflineSavedAt(null);
-        setTicket(result);
+        setRefreshBanner(null);
         setStatus('ready');
       } catch (error) {
         if (cancelled) return;
@@ -74,20 +103,16 @@ export default function TicketScreen() {
           await ticketCache.removeTicket(reference);
           if (cancelled) return;
           setSavedOnPhone(false);
-          setOfflineSavedAt(null);
+          setRefreshBanner(null);
           setStatus('not_found');
           return;
         }
-        const saved = await ticketCache.readSavedTicket(reference, currentNow);
-        if (cancelled) return;
-        if (saved) {
-          setTicket(savedTicketToOrderStatus(saved));
-          setSavedOnPhone(true);
-          setOfflineSavedAt(saved.savedAt);
+        if (cached) {
+          setRefreshBanner(refreshBannerMessage(error, cached.savedAt, currentNow));
           setStatus('ready');
         } else {
           setSavedOnPhone(false);
-          setOfflineSavedAt(null);
+          setRefreshBanner(null);
           setStatus('error');
         }
       }
@@ -153,7 +178,7 @@ export default function TicketScreen() {
       {status === 'ready' && ticket?.ticket ? (
         <>
           <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
-            {offlineSavedAt !== null ? (
+            {refreshBanner !== null ? (
               <View
                 style={[
                   styles.offlineBanner,
@@ -162,7 +187,7 @@ export default function TicketScreen() {
               >
                 <Icon name="info" size="md" color="text/secondary" />
                 <Text variant="caption" color="text/secondary" style={styles.offlineText}>
-                  {`You’re offline · ${formatSavedAt(offlineSavedAt)}`}
+                  {refreshBanner}
                 </Text>
                 <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={retry}>
                   <Text variant="caption" color="text/primary">

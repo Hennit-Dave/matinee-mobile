@@ -1,11 +1,16 @@
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getClientId } from '../../api/clientIdNative';
 import { requireBaseUrl } from '../../api/requireBaseUrl';
 import { formatTicketDate, formatTicketSeats } from '../../api/ticket';
-import { formatSavedAt } from '../../api/ticketCache';
+import {
+  fetchWithTimeout,
+  mergeTicketTitle,
+  refreshBannerMessage,
+  TICKET_FETCH_TIMEOUT_MS,
+} from '../../api/ticketCache';
 import { ticketCache } from '../../api/ticketCacheNative';
 import { fetchTickets, isUpcomingTicket, ticketBadge, ticketNote, type TicketItem } from '../../api/tickets';
 import { Badge, Card, Chip, EmptyState, Icon, Skeleton, Text, useNavBarClearance } from '../../components';
@@ -78,32 +83,55 @@ export default function Tickets() {
   const [phase, setPhase] = useState<Phase>('loading');
   const [tickets, setTickets] = useState<TicketItem[]>([]);
   const [savedRefs, setSavedRefs] = useState<Set<string>>(() => new Set());
-  const [offlineSavedAt, setOfflineSavedAt] = useState<number | null>(null);
+  const [refreshBanner, setRefreshBanner] = useState<string | null>(null);
   const [segment, setSegment] = useState<Segment>('upcoming');
   const [now, setNow] = useState(0);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     const currentNow = Date.now();
     setNow(currentNow);
-    setPhase('loading');
-    try {
-      const result = await fetchTickets(await getClientId(), undefined, requireBaseUrl());
-      const persisted = await ticketCache.syncTickets(result, currentNow);
-      setTickets(result);
-      setSavedRefs(persisted);
-      setOfflineSavedAt(null);
+
+    // 1. Show any saved upcoming tickets straight away, with no loading flash.
+    const cached = await ticketCache.readAllSavedTickets(currentNow);
+    if (seq !== loadSeqRef.current) return;
+
+    const cachedByRef = new Map(cached.map((entry) => [entry.ticket.reference, entry.ticket]));
+    const latestSavedAt = cached.reduce((max, entry) => Math.max(max, entry.savedAt), 0);
+
+    if (cached.length > 0) {
+      setTickets(cached.map((entry) => entry.ticket));
+      setSavedRefs(new Set(cached.map((entry) => entry.ticket.reference)));
       setPhase('ready');
-    } catch {
-      const saved = await ticketCache.readAllSavedTickets(currentNow);
-      if (saved.length > 0) {
-        const latestSavedAt = saved.reduce((max, entry) => Math.max(max, entry.savedAt), 0);
-        setTickets(saved.map((entry) => entry.ticket));
-        setSavedRefs(new Set(saved.map((entry) => entry.ticket.reference)));
-        setOfflineSavedAt(latestSavedAt);
+    } else {
+      setPhase('loading');
+    }
+
+    // 2. Refresh behind the saved list with a 10-second timeout.
+    try {
+      const result = await fetchWithTimeout(
+        async (signal) => fetchTickets(await getClientId(), signal, requireBaseUrl()),
+        TICKET_FETCH_TIMEOUT_MS
+      );
+      if (seq !== loadSeqRef.current) return;
+
+      const merged = result.map((item) => mergeTicketTitle(item, cachedByRef.get(item.reference)));
+      const persisted = await ticketCache.syncTickets(merged, currentNow);
+      if (seq !== loadSeqRef.current) return;
+
+      setTickets(merged);
+      setSavedRefs(persisted);
+      setRefreshBanner(null);
+      setPhase('ready');
+    } catch (error) {
+      if (seq !== loadSeqRef.current) return;
+      if (cached.length > 0) {
+        setRefreshBanner(refreshBannerMessage(error, latestSavedAt, currentNow));
         setSegment('upcoming');
         setPhase('ready');
       } else {
-        setOfflineSavedAt(null);
+        setRefreshBanner(null);
         setPhase('error');
       }
     }
@@ -113,13 +141,18 @@ export default function Tickets() {
   useFocusEffect(
     useCallback(() => {
       void load();
+      return () => {
+        loadSeqRef.current += 1;
+      };
     }, [load])
   );
 
   const retry = () => void load();
-  const isOffline = offlineSavedAt !== null;
+  const showingStaleBanner = refreshBanner !== null;
 
-  const visible = tickets.filter((t) => (segment === 'upcoming') === isUpcomingTicket(t.status, t.startsAt, now));
+  const visible = showingStaleBanner
+    ? tickets
+    : tickets.filter((t) => (segment === 'upcoming') === isUpcomingTicket(t.status, t.startsAt, now));
   const browse = () => router.navigate('/' as Href);
   const openTicket = (reference: string) =>
     router.push({ pathname: '/ticket/[reference]', params: { reference } } as unknown as Href);
@@ -158,7 +191,7 @@ export default function Tickets() {
 
       {phase === 'ready' && tickets.length > 0 ? (
         <>
-          {isOffline ? (
+          {showingStaleBanner ? (
             <View
               style={[
                 styles.offlineBanner,
@@ -167,7 +200,7 @@ export default function Tickets() {
             >
               <Icon name="info" size="md" color="text/secondary" />
               <Text variant="caption" color="text/secondary" style={styles.offlineText}>
-                {`You’re offline · ${formatSavedAt(offlineSavedAt, now)}`}
+                {refreshBanner}
               </Text>
               <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={retry}>
                 <Text variant="caption" color="text/primary">
@@ -177,7 +210,7 @@ export default function Tickets() {
             </View>
           ) : null}
 
-          {!isOffline ? (
+          {!showingStaleBanner ? (
             <View style={styles.segments}>
               <Chip label="Upcoming" selected={segment === 'upcoming'} accessibilityLabel="Upcoming tickets" onPress={() => setSegment('upcoming')} />
               <Chip label="Past" selected={segment === 'past'} accessibilityLabel="Past tickets" onPress={() => setSegment('past')} />

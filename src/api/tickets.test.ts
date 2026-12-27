@@ -30,11 +30,26 @@ test('isTicketItem / isTicketsResponse accept a valid item and reject malformed 
   assert.equal(isTicketsResponse('not-an-array'), false);
 });
 
-test('isUpcomingTicket: succeeded ahead is upcoming, succeeded past and any refunded are past', () => {
-  assert.equal(isUpcomingTicket('succeeded', '2026-12-01T20:30:00.000Z', NOW), true);
-  assert.equal(isUpcomingTicket('succeeded', '2026-11-20T20:30:00.000Z', NOW), false);
-  assert.equal(isUpcomingTicket('refunded', '2026-12-01T20:30:00.000Z', NOW), false, 'refunded is never upcoming');
-  assert.equal(isUpcomingTicket('requires_payment', '2026-12-01T20:30:00.000Z', NOW), true, 'confirming is upcoming');
+test('isUpcomingTicket keeps succeeded and confirming tickets upcoming until 6 hours after start', () => {
+  const start = '2026-12-01T20:30:00.000Z';
+  const startMs = Date.parse(start);
+
+  // 1 minute before start
+  assert.equal(isUpcomingTicket('succeeded', start, startMs - 60_000), true);
+  assert.equal(isUpcomingTicket('requires_payment', start, startMs - 60_000), true);
+
+  // 5 minutes after start (late arrival)
+  assert.equal(isUpcomingTicket('succeeded', start, startMs + 5 * 60_000), true);
+  assert.deepEqual(ticketBadge('succeeded', start, startMs + 5 * 60_000), { label: 'Ready', tone: 'success' });
+  assert.equal(ticketNote('succeeded', start, startMs + 5 * 60_000, true), 'Saved on this phone');
+
+  // 7 hours after start (past)
+  assert.equal(isUpcomingTicket('succeeded', start, startMs + 7 * 60 * 60_000), false);
+  assert.deepEqual(ticketBadge('succeeded', start, startMs + 7 * 60 * 60_000), { label: 'Watched', tone: 'neutral' });
+  assert.equal(ticketNote('succeeded', start, startMs + 7 * 60 * 60_000, true), null);
+
+  // Refunded is never upcoming even before start
+  assert.equal(isUpcomingTicket('refunded', start, startMs - 60_000), false);
 });
 
 test('ticketBadge maps status + time to the right word and tone', () => {
