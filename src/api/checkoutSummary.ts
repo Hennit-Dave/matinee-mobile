@@ -82,13 +82,14 @@ export function classifyCancelError(error: unknown): CancelErrorOutcome {
 
 export type CheckoutScreenPhase = 'loading' | 'preview_error' | 'summary' | 'expired' | 'cancelled' | 'confirming';
 
-export type CheckoutBackAction = 'ignore' | 'cancel_then_back' | 'back' | 'leave_after_expiry' | 'go_home';
+export type CheckoutBackAction = 'ignore' | 'cancel_then_back' | 'back' | 'leave_after_expiry' | 'go_home' | 'go_tickets';
 
 /**
  * Shared decision for the Checkout header back arrow and Android's hardware back button:
  * - While Pay or a cancel is running: ignore both so no request races navigation.
  * - On the summary with an open order: cancel first (exact same flow as Change seats).
  * - On the summary with no open order: go back with the hold still running.
+ * - While confirming (or unconfirmed after payment succeeded): go to Tickets instead of back to seats.
  * - On ended-hold and cancelled-showing screens: match the button on that screen.
  */
 export function resolveCheckoutBackAction(state: {
@@ -96,6 +97,8 @@ export function resolveCheckoutBackAction(state: {
   hasOpenOrder: boolean;
   paying: boolean;
   cancelling: boolean;
+  confirmationPhase?: 'idle' | 'checking' | 'succeeded' | 'refunded' | 'failed' | 'unconfirmed';
+  refundDestination?: 'seats' | 'home';
 }): CheckoutBackAction {
   if (state.paying || state.cancelling) return 'ignore';
   switch (state.phase) {
@@ -103,6 +106,10 @@ export function resolveCheckoutBackAction(state: {
       return 'leave_after_expiry';
     case 'cancelled':
       return 'go_home';
+    case 'confirming':
+      if (state.confirmationPhase === 'failed') return 'back';
+      if (state.confirmationPhase === 'refunded') return state.refundDestination === 'seats' ? 'back' : 'go_home';
+      return 'go_tickets';
     case 'summary':
       return state.hasOpenOrder ? 'cancel_then_back' : 'back';
     default:

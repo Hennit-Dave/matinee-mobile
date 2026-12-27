@@ -630,6 +630,7 @@ export function SeatMap(props: SeatMapProps) {
 const styles = StyleSheet.create({
   wrapper: {
     width: '100%',
+    overflow: 'hidden',
   },
   root: {
     gap: primitives['space/4'],
@@ -655,6 +656,7 @@ const styles = StyleSheet.create({
   },
   fill: {
     flex: 1,
+    overflow: 'hidden',
   },
   content: {
     position: 'absolute',
@@ -694,11 +696,13 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     bottom: 0,
-    right: 0,
-    width: GUTTER_RIGHT,
+    right: -2,
+    width: GUTTER_RIGHT + 2,
     paddingLeft: primitives['space/2'],
+    paddingRight: 2,
     alignItems: 'center',
     gap: primitives['space/2'],
+    overflow: 'hidden',
   },
   minimap: {
     width: primitives['size/touch-min'],

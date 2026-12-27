@@ -148,6 +148,68 @@ test('resolveCheckoutBackAction matches Change seats when an order is open and i
     resolveCheckoutBackAction({ phase: 'preview_error', hasOpenOrder: false, paying: false, cancelling: false }),
     'back'
   );
+  assert.equal(
+    resolveCheckoutBackAction({
+      phase: 'confirming',
+      confirmationPhase: 'checking',
+      hasOpenOrder: true,
+      paying: false,
+      cancelling: false,
+    }),
+    'go_tickets'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({
+      phase: 'confirming',
+      confirmationPhase: 'succeeded',
+      hasOpenOrder: true,
+      paying: false,
+      cancelling: false,
+    }),
+    'go_tickets'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({
+      phase: 'confirming',
+      confirmationPhase: 'unconfirmed',
+      hasOpenOrder: true,
+      paying: false,
+      cancelling: false,
+    }),
+    'go_tickets'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({
+      phase: 'confirming',
+      confirmationPhase: 'failed',
+      hasOpenOrder: true,
+      paying: false,
+      cancelling: false,
+    }),
+    'back'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({
+      phase: 'confirming',
+      confirmationPhase: 'refunded',
+      refundDestination: 'home',
+      hasOpenOrder: true,
+      paying: false,
+      cancelling: false,
+    }),
+    'go_home'
+  );
+  assert.equal(
+    resolveCheckoutBackAction({
+      phase: 'confirming',
+      confirmationPhase: 'refunded',
+      refundDestination: 'seats',
+      hasOpenOrder: true,
+      paying: false,
+      cancelling: false,
+    }),
+    'back'
+  );
 });
 
 test('formatCinemaScreenLine joins cinema and screen cleanly and skips blanks', () => {
