@@ -12,7 +12,7 @@ import {
   type SeatNotice,
 } from '../../../api/seatNotices';
 import { NO_SEATS_MESSAGE, isShowtimeId, quietRejoinStatus } from '../../../api/seats';
-import { shouldShowExpirySheet } from '../../../api/seatScreenGuards';
+import { shouldShowExpirySheet, shouldShowSeatCountdown, shouldShowSeatToast } from '../../../api/seatScreenGuards';
 import { useClockSeconds } from '../../../api/useClockSeconds';
 import { usePollActive } from '../../../api/usePollActive';
 import { useSeatHold } from '../../../api/useSeatHold';
@@ -79,11 +79,21 @@ export default function SeatSelectionScreen() {
   const toast = useToast();
   const insets = useSafeAreaInsets();
 
-  const params = useLocalSearchParams<{ id?: string; title?: string; showing?: string }>();
+  const params = useLocalSearchParams<{
+    id?: string;
+    title?: string;
+    showing?: string;
+    cinema?: string;
+    screen?: string;
+    posterUrl?: string;
+  }>();
   const showtimeId = typeof params.id === 'string' ? params.id : '';
-  // The title and the showing are display-only, passed by the screen that linked here; a deep link has neither.
+  // Display-only context passed by the screen that linked here; a deep link may omit any of these.
   const title = typeof params.title === 'string' && params.title ? params.title : undefined;
   const showing = typeof params.showing === 'string' && params.showing ? params.showing : undefined;
+  const cinema = typeof params.cinema === 'string' && params.cinema ? params.cinema : undefined;
+  const screen = typeof params.screen === 'string' && params.screen ? params.screen : undefined;
+  const posterUrl = typeof params.posterUrl === 'string' && params.posterUrl ? params.posterUrl : undefined;
 
   const focused = useIsFocused();
   const pollActive = usePollActive();
@@ -211,7 +221,7 @@ export default function SeatSelectionScreen() {
   useEffect(() => {
     // The footer is measured once the map's layout is on screen. A notice raised before that (being let in is raised while
     // the waiting room still fills the screen) waits for it, so its Toast sits above the Continue button, not over it.
-    if (!notice || notice.id <= shownNotice.current || footerHeight === 0) return;
+    if (!shouldShowSeatToast(focused) || !notice || notice.id <= shownNotice.current || footerHeight === 0) return;
     shownNotice.current = notice.id;
     if (notice.success) haptics.success();
     else if (notice.haptic) haptics.warning();
@@ -222,14 +232,16 @@ export default function SeatSelectionScreen() {
       action: notice.retry ? { label: 'Try again', onPress: () => controller.acquire(pickedRef.current) } : undefined,
     });
     if (notice.refetch) refetch();
-  }, [notice, toast, toastOffset, footerHeight, controller, refetch]);
+  }, [focused, notice, toast, toastOffset, footerHeight, controller, refetch]);
 
   // A refresh failed once or twice: the last good map stays, and we say so once.
   const wasStale = useRef(false);
   useEffect(() => {
-    if (stale && !wasStale.current) toast.show({ message: STALE_MAP_MESSAGE, tone: 'info', bottomOffset: toastOffset });
+    if (shouldShowSeatToast(focused) && stale && !wasStale.current) {
+      toast.show({ message: STALE_MAP_MESSAGE, tone: 'info', bottomOffset: toastOffset });
+    }
     wasStale.current = stale;
-  }, [stale, toast, toastOffset]);
+  }, [focused, stale, toast, toastOffset]);
 
   const onSelectSeat = useCallback(
     (seatId: string) => {
@@ -260,21 +272,27 @@ export default function SeatSelectionScreen() {
 
   const onContinue = useCallback(() => {
     if (hold.phase === 'held') {
-      // The seats ARE held: open checkout as a MODAL over this screen, so the hold survives. Payment itself is
-      // the payments chapter; the seat screen only hands over the showtime and the held seats.
+      // The seats ARE held: open checkout as a MODAL over this screen, so the hold survives.
+      const checkoutShowing =
+        showing ??
+        (data ? composeSeatingSubtitle({ startsAt: data.startsAt, time: data.time, format: data.screen.format }) : undefined);
+      const checkoutScreen = screen ?? data?.screen.name;
       router.push({
         pathname: '/showtime/[id]/checkout',
         params: {
           id: showtimeId,
           seats: JSON.stringify(hold.seatIds),
           ...(title ? { title } : {}),
-          ...(showing ? { showing } : {}),
+          ...(checkoutShowing ? { showing: checkoutShowing } : {}),
+          ...(cinema ? { cinema } : {}),
+          ...(checkoutScreen ? { screen: checkoutScreen } : {}),
+          ...(posterUrl ? { posterUrl } : {}),
         },
       } as unknown as Href);
       return;
     }
     controller.acquire(selectedIds);
-  }, [hold.phase, controller, selectedIds, router, showtimeId, hold.seatIds, title, showing]);
+  }, [hold.phase, controller, selectedIds, router, showtimeId, hold.seatIds, title, showing, cinema, screen, posterUrl, data]);
 
   const onChangeSeats = useCallback(() => {
     controller.release(); // gives the seats back; the picks stay, so they can be adjusted
@@ -357,9 +375,10 @@ export default function SeatSelectionScreen() {
     <SafeAreaView style={[styles.screen, { backgroundColor: colors['surface/default'] }]} edges={['top']}>
       <View style={styles.content}>
         <ScreenHeader subtitle={subtitle} loadingSubtitle={loading} onBack={goBack}>
-          {/* The hold's Countdown (Figma header, right): running while held, "0:00" under the expiry sheet. */}
-          {hold.phase === 'held' && hold.clock ? <LiveCountdown clock={hold.clock} /> : null}
-          {hold.phase === 'expired' ? <Countdown secondsRemaining={0} /> : null}
+          {/* The hold's Countdown (Figma header, right): hidden while Checkout is focused so only one shows at a time. */}
+          {shouldShowSeatCountdown({ phase: hold.phase, focused, hasClock: hold.clock !== null }) ? (
+            hold.phase === 'held' && hold.clock ? <LiveCountdown clock={hold.clock} /> : <Countdown secondsRemaining={0} />
+          ) : null}
         </ScreenHeader>
 
         {showsMap ? (

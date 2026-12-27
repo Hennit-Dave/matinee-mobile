@@ -138,6 +138,7 @@ export default function Home() {
       params: {
         id: String(movie.id),
         title: movie.title,
+        ...(movie.posterUrl ? { posterUrl: movie.posterUrl } : {}),
       },
     } as unknown as Href);
 

@@ -4,9 +4,12 @@ import { createHoldController } from './holdMachine';
 import {
   createHoldCompletionBus,
   createShowtimeOpenGuard,
+  onCheckoutHoldReleased,
   onPaymentSheetSuccess,
   openTicketAfterBooking,
   shouldShowExpirySheet,
+  shouldShowSeatCountdown,
+  shouldShowSeatToast,
 } from './seatScreenGuards';
 
 const SHOWTIME = '3f2c1b7e-6a1d-4c8e-9a52-0b1d2e3f4a5b';
@@ -144,4 +147,29 @@ test('if payment fails or is refunded after Stripe success, going back to seats 
   h.controller.acquire([SEAT_A, SEAT_B]);
   await flush();
   assert.equal(h.controller.getState().phase, 'held', 'user can hold seats again normally');
+});
+
+test('seat countdown and seat toasts hide while Checkout covers the seat screen', () => {
+  assert.equal(shouldShowSeatCountdown({ phase: 'held', focused: true, hasClock: true }), true);
+  assert.equal(shouldShowSeatCountdown({ phase: 'held', focused: false, hasClock: true }), false);
+  assert.equal(shouldShowSeatCountdown({ phase: 'expired', focused: true, hasClock: false }), true);
+  assert.equal(shouldShowSeatCountdown({ phase: 'expired', focused: false, hasClock: false }), false);
+  assert.equal(shouldShowSeatCountdown({ phase: 'held', focused: true, hasClock: false }), false);
+  assert.equal(shouldShowSeatToast(true), true);
+  assert.equal(shouldShowSeatToast(false), false);
+});
+
+test('onCheckoutHoldReleased clears the underlying seat hold without sending DELETE /holds or showing the expiry sheet', async () => {
+  const bus = createHoldCompletionBus();
+  const h = holdHarness();
+  bus.register(SHOWTIME, () => h.controller.complete());
+
+  h.controller.acquire([SEAT_A, SEAT_B]);
+  await flush();
+  assert.equal(h.controller.getState().phase, 'held');
+
+  onCheckoutHoldReleased(SHOWTIME, bus);
+  assert.equal(h.controller.getState().phase, 'idle');
+  assert.equal(shouldShowExpirySheet({ phase: h.controller.getState().phase, focused: true }), false);
+  assert.deepEqual(h.released, []);
 });

@@ -135,6 +135,7 @@ export default function MovieDetailScreen() {
                   params: {
                     id: String(detail.id),
                     title: detail.title,
+                    ...(detail.posterUrl ? { posterUrl: detail.posterUrl } : {}),
                   },
                 } as unknown as Href)
               }

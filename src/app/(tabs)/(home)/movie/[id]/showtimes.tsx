@@ -31,9 +31,10 @@ export default function ShowtimesScreen() {
   const navClearance = useNavBarClearance();
   const { colors } = useTheme();
 
-  const params = useLocalSearchParams<{ id?: string; title?: string }>();
+  const params = useLocalSearchParams<{ id?: string; title?: string; posterUrl?: string }>();
   const movieId = Number(params.id);
   const movieTitle = typeof params.title === 'string' && params.title ? params.title : 'Showtimes';
+  const posterUrl = typeof params.posterUrl === 'string' && params.posterUrl ? params.posterUrl : undefined;
 
   const { status, cinemas, error, isFetching, refetch } = useMovieShowtimes(movieId);
 
@@ -195,6 +196,9 @@ export default function ShowtimesScreen() {
                                   params: {
                                     id: slot.id,
                                     ...(params.title ? { title: params.title } : {}),
+                                    ...(posterUrl ? { posterUrl } : {}),
+                                    ...(cinema.cinemaName ? { cinema: cinema.cinemaName } : {}),
+                                    ...(slot.screenName ? { screen: slot.screenName } : {}),
                                     ...(selectedDate
                                       ? { showing: composeSeatingSubtitle({ startsAt: selectedDate, time: slot.time, format: group.format }) }
                                       : {}),
