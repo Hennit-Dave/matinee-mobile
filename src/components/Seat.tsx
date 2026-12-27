@@ -96,7 +96,7 @@ function SeatView({ state, size = SEAT_SIZE, seatId, accessibilityLabel, onActiv
       shape = { backgroundColor: colors['seat/held'], borderRadius: primitives['radius/sm'], overflow: 'hidden' };
       break;
     case 'sold':
-      shape = { backgroundColor: colors['seat/sold'], borderRadius: primitives['radius/sm'] };
+      shape = { backgroundColor: colors['seat/sold'], borderRadius: primitives['radius/sm'], overflow: 'hidden' };
       break;
     case 'accessible':
       shape = {

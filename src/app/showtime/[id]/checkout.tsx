@@ -424,6 +424,8 @@ export default function CheckoutScreen() {
       hasOpenOrder: openOrderRef.current !== null,
       paying,
       cancelling,
+      confirmationPhase: confirmation.phase,
+      refundDestination: refund.destination,
     });
     switch (action) {
       case 'ignore':
@@ -437,11 +439,14 @@ export default function CheckoutScreen() {
       case 'go_home':
         goHome();
         return;
+      case 'go_tickets':
+        goToTickets();
+        return;
       case 'back':
         goBack();
         return;
     }
-  }, [phase, paying, cancelling, onChangeSeats, leaveAfterExpiry, goHome, goBack]);
+  }, [phase, paying, cancelling, confirmation.phase, refund.destination, onChangeSeats, leaveAfterExpiry, goHome, goToTickets, goBack]);
 
   useFocusEffect(
     useCallback(() => {

@@ -1,4 +1,5 @@
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useIsFocused, useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import { useMemo } from 'react';
 import { FlatList, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -28,6 +29,7 @@ import {
   useNavBarClearance,
 } from '../../../components';
 import { useTheme } from '../../../theme';
+import { resolveStatusBarStyle } from '../../../theme/statusBarStyle';
 import { primitives } from '../../../tokens/tokens';
 
 const SKELETON_CARDS = [0, 1, 2];
@@ -81,7 +83,8 @@ export default function Home() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const focused = useIsFocused();
   const navClearance = useNavBarClearance();
   const reducedMotion = Boolean(useReducedMotion());
 
@@ -176,8 +179,11 @@ export default function Home() {
     );
   };
 
+  const showsHeroScrim = (status === 'ready' || status === 'offline_saved_data') && Boolean(featured);
+
   return (
     <View style={[styles.screen, { backgroundColor: colors['surface/default'] }]}>
+      {focused && showsHeroScrim ? <StatusBar style={resolveStatusBarStyle(mode, true)} /> : null}
       {status === 'loading' ? (
         <ScrollView contentContainerStyle={[styles.scrollContent, { paddingBottom: navClearance }]}>
           <HeroBackdrop loading height={heroHeight}>
