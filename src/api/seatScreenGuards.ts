@@ -67,3 +67,26 @@ const defaultBus = createHoldCompletionBus();
 
 export const registerHoldCompletion = defaultBus.register;
 export const notifyHoldCompleted = defaultBus.notify;
+
+/**
+ * Finishes the showing's hold as soon as Stripe reports payment success, BEFORE confirmation finishes,
+ * so tapping "Go to Tickets", "Back to Home" or back while confirmation is slow never sends DELETE /holds.
+ */
+export function onPaymentSheetSuccess(showtimeId: string, bus: HoldCompletionBus = defaultBus): void {
+  bus.notify(showtimeId);
+}
+
+export interface TicketNavigationRouter {
+  canDismiss(): boolean;
+  dismissAll(): void;
+  push(href: { pathname: '/ticket/[reference]'; params: { reference: string } }): void;
+}
+
+/**
+ * Closes the checkout and seat screens after a confirmed booking while keeping `(tabs)` underneath,
+ * so the ticket keeps its back arrow and Android back returns to the tabs instead of exiting the app.
+ */
+export function openTicketAfterBooking(router: TicketNavigationRouter, reference: string): void {
+  if (router.canDismiss()) router.dismissAll();
+  router.push({ pathname: '/ticket/[reference]', params: { reference } });
+}
