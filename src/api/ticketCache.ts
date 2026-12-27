@@ -75,15 +75,34 @@ export function mergeTicketTitle(incoming: TicketItem, existing: TicketItem | nu
   return incoming;
 }
 
-/** Runs a fetch with an AbortController timeout so a hanging weak signal falls back cleanly. */
+/** Thrown by `fetchWithTimeout` when its own timer fires, regardless of how the underlying fetch reports abort. */
+export class RequestTimeoutError extends Error {
+  constructor(message = 'The request timed out.') {
+    super(message);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+/**
+ * Runs a fetch with an AbortController timeout so a hanging weak signal falls back cleanly.
+ * Remembers that its own timer fired so Expo's Android fetch (which rejects aborts with a plain Error named
+ * "Error", turned into `network_error` by `fetchApiJson`) is still reported as a timeout, not offline.
+ */
 export async function fetchWithTimeout<T>(
   run: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number = TICKET_FETCH_TIMEOUT_MS
 ): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     return await run(controller.signal);
+  } catch (err) {
+    if (timedOut) throw new RequestTimeoutError();
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -93,7 +112,12 @@ export async function fetchWithTimeout<T>(
 export function refreshBannerMessage(error: unknown, savedAt: number, now = Date.now()): string {
   const isOffline = error instanceof MovieApiError && error.kind === 'network_error';
   const prefix = isOffline ? 'You’re offline' : 'Couldn’t refresh';
-  return `${prefix} · ${formatSavedAt(savedAt, now)}`;
+  return savedAt > 0 ? `${prefix} · ${formatSavedAt(savedAt, now)}` : prefix;
+}
+
+/** Show the Upcoming/Past tabs whenever we hold a full server list (even if a background refresh failed). */
+export function shouldShowTicketSegments(hasFullList: boolean): boolean {
+  return hasFullList;
 }
 
 function parseIndex(raw: string | null): string[] {
@@ -178,20 +202,25 @@ export function createTicketCache(storage: TicketCacheStorage | null): TicketCac
 
   async function syncTickets(items: readonly TicketItem[], now = Date.now()): Promise<Set<string>> {
     const existing = parseIndex(await safeRead(storage, TICKETS_INDEX_KEY));
+    const eligibleRefs = new Set<string>();
     const savedRefs = new Set<string>();
 
     for (const item of items) {
       if (!isCacheableTicket(item, now)) continue;
+      eligibleRefs.add(item.reference);
       const previous = parseSavedTicket(await safeRead(storage, ticketStorageKey(item.reference)));
       const merged = mergeTicketTitle(item, previous?.ticket);
       const payload: SavedTicket = { ticket: merged, savedAt: now };
       const wrote = await safeWrite(storage, ticketStorageKey(item.reference), JSON.stringify(payload));
-      if (wrote) savedRefs.add(item.reference);
+      if (wrote || (previous && isCacheableTicket(previous.ticket, now))) {
+        savedRefs.add(item.reference);
+      }
     }
 
-    // Remove anything that was previously cached but is now missing, refunded, cancelled, or past.
+    // Remove only tickets the server no longer lists, or that are refunded, cancelled, or past the 6h window.
+    // A failed rewrite on an eligible ticket keeps its older valid copy intact.
     for (const oldRef of existing) {
-      if (!savedRefs.has(oldRef)) {
+      if (!eligibleRefs.has(oldRef)) {
         await safeRemove(storage, ticketStorageKey(oldRef));
       }
     }

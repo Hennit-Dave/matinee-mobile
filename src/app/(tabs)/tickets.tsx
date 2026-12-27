@@ -9,6 +9,7 @@ import {
   fetchWithTimeout,
   mergeTicketTitle,
   refreshBannerMessage,
+  shouldShowTicketSegments,
   TICKET_FETCH_TIMEOUT_MS,
 } from '../../api/ticketCache';
 import { ticketCache } from '../../api/ticketCacheNative';
@@ -83,32 +84,42 @@ export default function Tickets() {
   const [phase, setPhase] = useState<Phase>('loading');
   const [tickets, setTickets] = useState<TicketItem[]>([]);
   const [savedRefs, setSavedRefs] = useState<Set<string>>(() => new Set());
+  const [hasFullList, setHasFullList] = useState(false);
   const [refreshBanner, setRefreshBanner] = useState<string | null>(null);
   const [segment, setSegment] = useState<Segment>('upcoming');
   const [now, setNow] = useState(0);
   const loadSeqRef = useRef(0);
+  const hasListRef = useRef(false);
+  const currentTicketsRef = useRef<TicketItem[]>([]);
 
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     const currentNow = Date.now();
     setNow(currentNow);
 
-    // 1. Show any saved upcoming tickets straight away, with no loading flash.
+    // Read cached entries silently for title merging and last-updated timestamp.
     const cached = await ticketCache.readAllSavedTickets(currentNow);
     if (seq !== loadSeqRef.current) return;
 
     const cachedByRef = new Map(cached.map((entry) => [entry.ticket.reference, entry.ticket]));
     const latestSavedAt = cached.reduce((max, entry) => Math.max(max, entry.savedAt), 0);
 
-    if (cached.length > 0) {
-      setTickets(cached.map((entry) => entry.ticket));
-      setSavedRefs(new Set(cached.map((entry) => entry.ticket.reference)));
-      setPhase('ready');
-    } else {
-      setPhase('loading');
+    // Show the saved copy only when there is no list on screen yet (otherwise keep the current
+    // full list — including Past and Confirming tickets — untouched while refreshing behind it).
+    if (!hasListRef.current) {
+      if (cached.length > 0) {
+        const savedTickets = cached.map((entry) => entry.ticket);
+        hasListRef.current = true;
+        currentTicketsRef.current = savedTickets;
+        setTickets(savedTickets);
+        setSavedRefs(new Set(savedTickets.map((t) => t.reference)));
+        setHasFullList(false);
+        setPhase('ready');
+      } else {
+        setPhase('loading');
+      }
     }
 
-    // 2. Refresh behind the saved list with a 10-second timeout.
     try {
       const result = await fetchWithTimeout(
         async (signal) => fetchTickets(await getClientId(), signal, requireBaseUrl()),
@@ -116,19 +127,24 @@ export default function Tickets() {
       );
       if (seq !== loadSeqRef.current) return;
 
-      const merged = result.map((item) => mergeTicketTitle(item, cachedByRef.get(item.reference)));
+      const existingByRef = new Map(currentTicketsRef.current.map((t) => [t.reference, t]));
+      const merged = result.map((item) =>
+        mergeTicketTitle(item, cachedByRef.get(item.reference) ?? existingByRef.get(item.reference))
+      );
       const persisted = await ticketCache.syncTickets(merged, currentNow);
       if (seq !== loadSeqRef.current) return;
 
+      hasListRef.current = true;
+      currentTicketsRef.current = merged;
       setTickets(merged);
       setSavedRefs(persisted);
+      setHasFullList(true);
       setRefreshBanner(null);
       setPhase('ready');
     } catch (error) {
       if (seq !== loadSeqRef.current) return;
-      if (cached.length > 0) {
+      if (hasListRef.current) {
         setRefreshBanner(refreshBannerMessage(error, latestSavedAt, currentNow));
-        setSegment('upcoming');
         setPhase('ready');
       } else {
         setRefreshBanner(null);
@@ -149,10 +165,11 @@ export default function Tickets() {
 
   const retry = () => void load();
   const showingStaleBanner = refreshBanner !== null;
+  const showSegments = shouldShowTicketSegments(hasFullList);
 
-  const visible = showingStaleBanner
-    ? tickets
-    : tickets.filter((t) => (segment === 'upcoming') === isUpcomingTicket(t.status, t.startsAt, now));
+  const visible = showSegments
+    ? tickets.filter((t) => (segment === 'upcoming') === isUpcomingTicket(t.status, t.startsAt, now))
+    : tickets;
   const browse = () => router.navigate('/' as Href);
   const openTicket = (reference: string) =>
     router.push({ pathname: '/ticket/[reference]', params: { reference } } as unknown as Href);
@@ -210,7 +227,7 @@ export default function Tickets() {
             </View>
           ) : null}
 
-          {!showingStaleBanner ? (
+          {showSegments ? (
             <View style={styles.segments}>
               <Chip label="Upcoming" selected={segment === 'upcoming'} accessibilityLabel="Upcoming tickets" onPress={() => setSegment('upcoming')} />
               <Chip label="Past" selected={segment === 'past'} accessibilityLabel="Past tickets" onPress={() => setSegment('past')} />

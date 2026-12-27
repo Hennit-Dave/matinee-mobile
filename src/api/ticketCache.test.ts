@@ -10,13 +10,14 @@ import {
   QR_QUIET_ZONE,
   QR_SIZE,
   refreshBannerMessage,
+  RequestTimeoutError,
   TICKET_CACHE_GRACE_MS,
   TICKET_FETCH_TIMEOUT_MS,
   ticketStepsFor,
   type TicketCacheStorage,
 } from './ticketCache';
 import { MovieApiError } from './movies';
-import type { TicketItem } from './tickets';
+import { fetchTickets, type TicketItem } from './tickets';
 
 const NOW = Date.parse('2026-12-27T14:05:00.000Z');
 const FUTURE = '2027-01-02T20:00:00.000Z';
@@ -158,25 +159,68 @@ test('ticket stays saved and readable offline until 6 hours after start (1 min b
   assert.equal((await cache.readAllSavedTickets(startMs + 7 * 60 * 60_000)).length, 0);
 });
 
-test('fetchWithTimeout aborts a request that never answers', async () => {
+test('fetchWithTimeout throws RequestTimeoutError even when Expo-style fetch rejects with a plain Error', async () => {
   assert.equal(TICKET_FETCH_TIMEOUT_MS, 10_000);
-  let aborted = false;
-  await assert.rejects(
-    fetchWithTimeout(
-      (signal) =>
-        new Promise((_resolve, reject) => {
-          signal.addEventListener('abort', () => {
-            aborted = true;
-            const err = new Error('The operation was aborted.');
-            err.name = 'AbortError';
-            reject(err);
-          });
-        }),
-      25
-    ),
-    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        // Mirrors Expo fetch on Android: FetchError whose name is "Error", not "AbortError".
+        reject(new Error('The operation was aborted.'));
+      });
+    })) as typeof fetch;
+
+  try {
+    let caught: unknown;
+    try {
+      await fetchWithTimeout(
+        (signal) => fetchTickets('58d44dcd-fd56-4cb7-9169-f231725c432c', signal, 'http://local.test'),
+        25
+      );
+    } catch (err) {
+      caught = err;
+    }
+
+    assert.ok(caught instanceof RequestTimeoutError, 'must throw RequestTimeoutError instead of MovieApiError(network_error)');
+    const savedAt = Date.parse('2026-12-27T14:05:00.000Z');
+    assert.match(refreshBannerMessage(caught, savedAt, savedAt + 60_000), /^Couldn’t refresh · Last updated /);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('syncTickets keeps the older saved copy and index entry when rewriting a ticket fails', async () => {
+  const keepRef = '11111111-1111-4111-8111-111111111111';
+  const dropRef = '22222222-2222-4222-8222-222222222222';
+  const failWriteKeys = new Set<string>();
+  const storage = memoryStorage({ failWriteKeys });
+  const cache = createTicketCache(storage);
+
+  const oldTicket = makeTicket({ reference: keepRef, movieTitle: 'Original Title' });
+  const goneTicket = makeTicket({ reference: dropRef, movieTitle: 'Gone Film' });
+  await cache.saveTicket(oldTicket, NOW);
+  await cache.saveTicket(goneTicket, NOW);
+
+  // Now rewriting keepRef fails during syncTickets, while dropRef is no longer returned by the server.
+  failWriteKeys.add(`matinee.ticket.${keepRef}`);
+  const savedRefs = await cache.syncTickets(
+    [makeTicket({ reference: keepRef, movieTitle: 'Updated Title' })],
+    NOW + 60_000
   );
-  assert.equal(aborted, true);
+
+  assert.equal(savedRefs.has(keepRef), true, 'older valid copy remains saved and indexed');
+  assert.equal(savedRefs.has(dropRef), false, 'ticket missing from server is still removed');
+
+  const kept = await cache.readSavedTicket(keepRef, NOW + 60_000);
+  assert.ok(kept, 'older saved copy must NOT be deleted when rewrite fails');
+  assert.equal(kept.ticket.movieTitle, 'Original Title');
+  assert.equal(kept.savedAt, NOW, 'keeps original savedAt timestamp');
+
+  const all = await cache.readAllSavedTickets(NOW + 60_000);
+  assert.deepEqual(
+    all.map((entry) => entry.ticket.reference),
+    [keepRef]
+  );
 });
 
 test('refreshBannerMessage says You are offline only for network_error, otherwise Couldn not refresh', () => {
