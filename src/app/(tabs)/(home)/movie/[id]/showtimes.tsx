@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -9,6 +9,7 @@ import {
   formatShortDateLabel,
   groupDateShowtimesByCinemaAndFormat,
 } from '../../../../../api/movieDetailHelpers';
+import { createShowtimeOpenGuard } from '../../../../../api/seatScreenGuards';
 import { useMovieShowtimes } from '../../../../../api/useShowtimes';
 import {
   Button,
@@ -42,6 +43,13 @@ export default function ShowtimesScreen() {
 
   const selectedDate =
     chosenDate && dateSummary.dates.includes(chosenDate) ? chosenDate : dateSummary.defaultDate;
+
+  const openGuardRef = useRef(createShowtimeOpenGuard());
+  useFocusEffect(
+    useCallback(() => {
+      openGuardRef.current.reset();
+    }, [])
+  );
 
   const groupedCinemas = useMemo(
     () => (selectedDate ? groupDateShowtimesByCinemaAndFormat(cinemas, selectedDate) : []),
@@ -178,7 +186,8 @@ export default function ShowtimesScreen() {
                               label={slot.time}
                               tabularNums
                               accessibilityLabel={`${cinema.cinemaName}, ${group.format}, ${slot.time}, ${slot.priceFormatted}`}
-                              onPress={() =>
+                              onPress={() => {
+                                if (!openGuardRef.current.tryOpen()) return;
                                 router.push({
                                   pathname: '/showtime/[id]/seats',
                                   // The title and the showing are display-only: the seats screen shows them in its header,
@@ -190,8 +199,8 @@ export default function ShowtimesScreen() {
                                       ? { showing: composeSeatingSubtitle({ startsAt: selectedDate, time: slot.time, format: group.format }) }
                                       : {}),
                                   },
-                                } as unknown as Href)
-                              }
+                                } as unknown as Href);
+                              }}
                             />
                           ))}
                         </View>

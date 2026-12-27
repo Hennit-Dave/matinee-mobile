@@ -7,6 +7,7 @@ import { acquireCheckout, checkoutFailureMessage, idempotencyKeyFor } from '../.
 import { getClientId } from '../../../api/clientIdNative';
 import { refundReasonCopy } from '../../../api/refundCopy';
 import { usePaymentConfirmation } from '../../../api/usePaymentConfirmation';
+import { notifyHoldCompleted } from '../../../api/seatScreenGuards';
 import { Button, Card, EmptyState, Icon, Skeleton, Text } from '../../../components';
 import * as haptics from '../../../lib/haptics';
 import { classifyPaymentSheetError, MERCHANT_DISPLAY_NAME, readStripePublishableKey } from '../../../lib/stripe';
@@ -137,11 +138,13 @@ export default function CheckoutScreen() {
   useEffect(() => {
     if (confirmation.phase === 'succeeded') {
       haptics.success();
+      notifyHoldCompleted(showtimeId);
+      if (router.canDismiss()) router.dismissAll();
       router.replace({ pathname: '/ticket/[reference]', params: { reference: confirmation.reference } } as unknown as Href);
     } else if (confirmation.phase === 'refunded') {
       haptics.warning();
     }
-  }, [confirmation.phase, confirmation.reference, router]);
+  }, [confirmation.phase, confirmation.reference, router, showtimeId]);
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors['surface/default'] }]} edges={['top', 'bottom']}>

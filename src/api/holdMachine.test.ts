@@ -678,3 +678,61 @@ test('the new outcomes get their own ids, so the screen shows each once', async 
   await flush();
   assert.equal(h.controller.getState().outcome?.id, 2);
 });
+
+test('a paid hold stops its timer, never becomes expired, and sends no release while a second film stays held', async () => {
+  // Exact timeline from the live report:
+  //   7:53:26 — Dune holds [A, B]
+  //   7:55:00 — Dune booking is paid (the old screen must finish its hold even if still mounted)
+  //   7:57:00 — Revenge holds [C]
+  //   8:03:26 — Dune's original 10-minute mark passes
+  const dune = harness();
+  const revenge = harness();
+
+  await holdSeats(dune, [A, B]);
+  assert.equal(dune.controller.getState().phase, 'held');
+  assert.equal(dune.pendingTimers(), 1);
+
+  // Advance to 7:55:00 and complete Dune's hold after payment succeeds.
+  dune.advance(94_000);
+  dune.controller.complete();
+  assert.equal(dune.controller.getState().phase, 'idle');
+  assert.equal(dune.controller.getState().clock, null);
+  assert.equal(dune.pendingTimers(), 0);
+
+  // Advance to 7:57:00 and hold Revenge seats [C].
+  dune.advance(120_000);
+  await holdSeats(revenge, [C]);
+  assert.equal(revenge.controller.getState().phase, 'held');
+
+  // Advance to 8:03:26+ (past Dune's original 10-minute hold; Revenge still has ~3:34 left).
+  dune.advance(387_000);
+  revenge.advance(387_000);
+  dune.controller.checkExpiry();
+  dune.controller.detach();
+
+  assert.notEqual(
+    dune.controller.getState().phase,
+    'expired',
+    'paid Dune hold must never enter expired and show "Your seats were released"'
+  );
+  assert.deepEqual(dune.calls.release, [], 'paid Dune hold must not send DELETE /holds');
+  assert.equal(revenge.controller.getState().phase, 'held', 'Revenge hold must remain held');
+  assert.deepEqual(revenge.calls.release, [], 'Revenge hold must not be released');
+});
+
+test('returning from Stripe without paying keeps the hold running and still expires after 10 minutes', async () => {
+  const h = harness();
+  await holdSeats(h, [A, B]);
+  assert.equal(h.controller.getState().phase, 'held');
+
+  // User opened checkout and cancelled Stripe without paying: complete() is never called.
+  h.advance(120_000);
+  h.controller.checkExpiry();
+  assert.equal(h.controller.getState().phase, 'held');
+  assert.deepEqual(h.calls.release, []);
+
+  // The remainder of the 10-minute window runs normally and expires once.
+  h.advance(480_001);
+  assert.equal(h.controller.getState().phase, 'expired');
+  assert.deepEqual(h.calls.release, [[A, B]]);
+});
