@@ -5,8 +5,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { getClientId } from '../../api/clientIdNative';
 import { requireBaseUrl } from '../../api/requireBaseUrl';
 import { formatTicketDate, formatTicketSeats } from '../../api/ticket';
+import { formatSavedAt } from '../../api/ticketCache';
+import { ticketCache } from '../../api/ticketCacheNative';
 import { fetchTickets, isUpcomingTicket, ticketBadge, ticketNote, type TicketItem } from '../../api/tickets';
-import { Badge, Card, Chip, EmptyState, Skeleton, Text, useNavBarClearance } from '../../components';
+import { Badge, Card, Chip, EmptyState, Icon, Skeleton, Text, useNavBarClearance } from '../../components';
 import { useTheme } from '../../theme';
 import { primitives } from '../../tokens/tokens';
 
@@ -15,10 +17,20 @@ type Phase = 'loading' | 'ready' | 'error';
 
 const SKELETON_CARDS = [0, 1, 2];
 
-/** One ticket, as a tappable Card: title, "cinema · date, time · Seats …", a status badge, and "Saved on this phone". */
-function TicketCard({ ticket, now, onPress }: { ticket: TicketItem; now: number; onPress: () => void }) {
+/** One ticket, as a tappable Card: title, "cinema · date, time · Seats …", a status badge, and "Saved on this phone" only when saved. */
+function TicketCard({
+  ticket,
+  now,
+  saved,
+  onPress,
+}: {
+  ticket: TicketItem;
+  now: number;
+  saved: boolean;
+  onPress: () => void;
+}) {
   const badge = ticketBadge(ticket.status, ticket.startsAt, now);
-  const note = ticketNote(ticket.status, ticket.startsAt, now);
+  const note = ticketNote(ticket.status, ticket.startsAt, now, saved);
   return (
     <Pressable
       accessibilityRole="button"
@@ -65,29 +77,47 @@ export default function Tickets() {
 
   const [phase, setPhase] = useState<Phase>('loading');
   const [tickets, setTickets] = useState<TicketItem[]>([]);
+  const [savedRefs, setSavedRefs] = useState<Set<string>>(() => new Set());
+  const [offlineSavedAt, setOfflineSavedAt] = useState<number | null>(null);
   const [segment, setSegment] = useState<Segment>('upcoming');
   const [now, setNow] = useState(0);
 
-  const fetch = useCallback(async () => {
-    setNow(Date.now());
+  const load = useCallback(async () => {
+    const currentNow = Date.now();
+    setNow(currentNow);
     setPhase('loading');
     try {
       const result = await fetchTickets(await getClientId(), undefined, requireBaseUrl());
+      const persisted = await ticketCache.syncTickets(result, currentNow);
       setTickets(result);
+      setSavedRefs(persisted);
+      setOfflineSavedAt(null);
       setPhase('ready');
     } catch {
-      setPhase('error');
+      const saved = await ticketCache.readAllSavedTickets(currentNow);
+      if (saved.length > 0) {
+        const latestSavedAt = saved.reduce((max, entry) => Math.max(max, entry.savedAt), 0);
+        setTickets(saved.map((entry) => entry.ticket));
+        setSavedRefs(new Set(saved.map((entry) => entry.ticket.reference)));
+        setOfflineSavedAt(latestSavedAt);
+        setSegment('upcoming');
+        setPhase('ready');
+      } else {
+        setOfflineSavedAt(null);
+        setPhase('error');
+      }
     }
   }, []);
 
-  // Fetch on every focus so a just-booked ticket appears on return to the tab; `retry` re-fetches in place.
+  // Fetch on every focus so a just-booked ticket appears on return to the tab and back-online refreshes automatically.
   useFocusEffect(
     useCallback(() => {
-      void fetch();
-    }, [fetch])
+      void load();
+    }, [load])
   );
 
-  const retry = () => void fetch();
+  const retry = () => void load();
+  const isOffline = offlineSavedAt !== null;
 
   const visible = tickets.filter((t) => (segment === 'upcoming') === isUpcomingTicket(t.status, t.startsAt, now));
   const browse = () => router.navigate('/' as Href);
@@ -128,15 +158,44 @@ export default function Tickets() {
 
       {phase === 'ready' && tickets.length > 0 ? (
         <>
-          <View style={styles.segments}>
-            <Chip label="Upcoming" selected={segment === 'upcoming'} accessibilityLabel="Upcoming tickets" onPress={() => setSegment('upcoming')} />
-            <Chip label="Past" selected={segment === 'past'} accessibilityLabel="Past tickets" onPress={() => setSegment('past')} />
-          </View>
+          {isOffline ? (
+            <View
+              style={[
+                styles.offlineBanner,
+                { backgroundColor: colors['surface/raised'], borderColor: colors['border/default'] },
+              ]}
+            >
+              <Icon name="info" size="md" color="text/secondary" />
+              <Text variant="caption" color="text/secondary" style={styles.offlineText}>
+                {`You’re offline · ${formatSavedAt(offlineSavedAt, now)}`}
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={retry}>
+                <Text variant="caption" color="text/primary">
+                  Try again
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {!isOffline ? (
+            <View style={styles.segments}>
+              <Chip label="Upcoming" selected={segment === 'upcoming'} accessibilityLabel="Upcoming tickets" onPress={() => setSegment('upcoming')} />
+              <Chip label="Past" selected={segment === 'past'} accessibilityLabel="Past tickets" onPress={() => setSegment('past')} />
+            </View>
+          ) : (
+            <View style={styles.offlineSpacer} />
+          )}
 
           {visible.length > 0 ? (
             <ScrollView contentContainerStyle={styles.list}>
               {visible.map((t) => (
-                <TicketCard key={t.reference} ticket={t} now={now} onPress={() => openTicket(t.reference)} />
+                <TicketCard
+                  key={t.reference}
+                  ticket={t}
+                  now={now}
+                  saved={savedRefs.has(t.reference)}
+                  onPress={() => openTicket(t.reference)}
+                />
               ))}
             </ScrollView>
           ) : (
@@ -154,6 +213,22 @@ export default function Tickets() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, padding: primitives['space/6'] },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: primitives['space/2'],
+    marginTop: primitives['space/4'],
+    paddingHorizontal: primitives['space/3'],
+    paddingVertical: primitives['space/2'],
+    borderRadius: primitives['radius/md'],
+    borderWidth: primitives['border-width/default'],
+  },
+  offlineText: {
+    flex: 1,
+  },
+  offlineSpacer: {
+    height: primitives['space/3'],
+  },
   segments: {
     flexDirection: 'row',
     gap: primitives['space/2'],

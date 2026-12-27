@@ -91,11 +91,12 @@ export function ticketBadge(status: TicketStatus, startsAt: string, now: number)
 }
 
 /**
- * The per-card note, varying by status (Figma 63:14006). `null` for a Watched (past, succeeded) ticket, where the
- * badge stands alone. The refund note stays generic on purpose: we don't promise a timeframe we can't guarantee.
+ * The per-card note, varying by status (Figma 63:14006). `null` for a Watched (past, succeeded) ticket, and
+ * `null` for an upcoming succeeded ticket unless it really was saved on this phone (`saved === true`).
+ * The refund note stays generic on purpose: we don't promise a timeframe we can't guarantee.
  */
-export function ticketNote(status: TicketStatus, startsAt: string, now: number): string | null {
+export function ticketNote(status: TicketStatus, startsAt: string, now: number, saved = false): string | null {
   if (status === 'refunded') return 'Refund on its way';
   if (status === 'requires_payment') return 'Ticket appears here soon';
-  return new Date(startsAt).getTime() >= now ? 'Saved on this phone' : null;
+  return new Date(startsAt).getTime() >= now && saved ? 'Saved on this phone' : null;
 }

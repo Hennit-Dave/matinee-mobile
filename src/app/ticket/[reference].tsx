@@ -9,26 +9,27 @@ import { fetchOrderStatus, type OrderStatusResponse } from '../../api/orderStatu
 import { refundReasonCopy } from '../../api/refundCopy';
 import { requireBaseUrl } from '../../api/requireBaseUrl';
 import { displayReference, formatTicketDate, formatTicketSeats } from '../../api/ticket';
+import {
+  formatSavedAt,
+  orderStatusToTicketItem,
+  QR_CARD_PADDING,
+  QR_QUIET_ZONE,
+  QR_SIZE,
+  savedTicketToOrderStatus,
+  ticketStepsFor,
+} from '../../api/ticketCache';
+import { ticketCache } from '../../api/ticketCacheNative';
 import { Button, EmptyState, Icon, Logo, Skeleton, Text } from '../../components';
 import { useTheme } from '../../theme';
 import { primitives } from '../../tokens/tokens';
 
 /**
  * The QR ticket after a confirmed booking (D4.6, ADR 0019). The reference is the ONLY thing the QR encodes —
- * it is a non-sensitive order id; the secret key never leaves the server. The ticket is read from
- * `GET /orders/:reference` (owner-scoped), so a deep link with someone else's reference shows "not found".
+ * it is a non-sensitive order id; the secret key never leaves the server. Upcoming confirmed tickets are cached
+ * in `expo-secure-store` so they open offline with their QR code and last-updated timestamp.
  */
 
 type TicketStatus = 'loading' | 'ready' | 'not_found' | 'error';
-
-/** The QR's ~177dp size (Figma 59:3968). A dimension, not a token. */
-const QR_SIZE = 177;
-
-const AT_THE_CINEMA_STEPS = [
-  'Show this code at the door.',
-  'It works without a signal. It is saved on this phone.',
-  'One scan lets everyone in this booking through.',
-] as const;
 
 export default function TicketScreen() {
   const router = useRouter();
@@ -38,6 +39,8 @@ export default function TicketScreen() {
 
   const [status, setStatus] = useState<TicketStatus>('loading');
   const [ticket, setTicket] = useState<OrderStatusResponse | null>(null);
+  const [savedOnPhone, setSavedOnPhone] = useState(false);
+  const [offlineSavedAt, setOfflineSavedAt] = useState<number | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -48,14 +51,45 @@ export default function TicketScreen() {
         return;
       }
       setStatus('loading');
+      const currentNow = Date.now();
       try {
         const result = await fetchOrderStatus(reference, await getClientId(), undefined, requireBaseUrl());
         if (cancelled) return;
+        const cacheable = orderStatusToTicketItem(result);
+        if (cacheable) {
+          const saved = await ticketCache.saveTicket(cacheable, currentNow);
+          if (cancelled) return;
+          setSavedOnPhone(saved);
+        } else {
+          await ticketCache.removeTicket(reference);
+          if (cancelled) return;
+          setSavedOnPhone(false);
+        }
+        setOfflineSavedAt(null);
         setTicket(result);
         setStatus('ready');
       } catch (error) {
         if (cancelled) return;
-        setStatus(error instanceof MovieApiError && error.kind === 'not_found' ? 'not_found' : 'error');
+        if (error instanceof MovieApiError && error.kind === 'not_found') {
+          await ticketCache.removeTicket(reference);
+          if (cancelled) return;
+          setSavedOnPhone(false);
+          setOfflineSavedAt(null);
+          setStatus('not_found');
+          return;
+        }
+        const saved = await ticketCache.readSavedTicket(reference, currentNow);
+        if (cancelled) return;
+        if (saved) {
+          setTicket(savedTicketToOrderStatus(saved));
+          setSavedOnPhone(true);
+          setOfflineSavedAt(saved.savedAt);
+          setStatus('ready');
+        } else {
+          setSavedOnPhone(false);
+          setOfflineSavedAt(null);
+          setStatus('error');
+        }
       }
     })();
     return () => {
@@ -63,15 +97,14 @@ export default function TicketScreen() {
     };
   }, [reference, attempt]);
 
-  // From checkout there is no history (the modal is replaced), so no back control; from Tickets the chevron shows.
+  // From checkout (dismissAll + push), `(tabs)` sits underneath so the back chevron returns to the tabs.
   const canGoBack = router.canGoBack();
   const goBack = useCallback(() => router.back(), [router]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const goToTickets = () => router.navigate('/tickets' as Href);
 
-  // A refunded order carries the server's reason; the non-succeeded state tailors its copy to it (e.g. a cancelled
-  // showing). A failed / still-pending order has no reason and keeps the generic "wasn't confirmed" line.
   const refunded = ticket && ticket.status === 'refunded' ? refundReasonCopy(ticket.refundReason) : null;
+  const steps = ticketStepsFor(savedOnPhone);
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors['surface/default'] }]} edges={['top', 'bottom']}>
@@ -120,6 +153,25 @@ export default function TicketScreen() {
       {status === 'ready' && ticket?.ticket ? (
         <>
           <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
+            {offlineSavedAt !== null ? (
+              <View
+                style={[
+                  styles.offlineBanner,
+                  { backgroundColor: colors['surface/raised'], borderColor: colors['border/default'] },
+                ]}
+              >
+                <Icon name="info" size="md" color="text/secondary" />
+                <Text variant="caption" color="text/secondary" style={styles.offlineText}>
+                  {`You’re offline · ${formatSavedAt(offlineSavedAt)}`}
+                </Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Try again" onPress={retry}>
+                  <Text variant="caption" color="text/primary">
+                    Try again
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+
             <View style={styles.heading}>
               <Text variant="title-lg" color="text/primary" accessibilityRole="header">
                 You&apos;re going
@@ -140,13 +192,16 @@ export default function TicketScreen() {
               </View>
 
               <View style={styles.qrWrap} accessible accessibilityLabel="Ticket QR code">
-                <QRCode
-                  value={reference}
-                  size={QR_SIZE}
-                  color={colors['qr/foreground']}
-                  backgroundColor={colors['qr/background']}
-                  ecl="M"
-                />
+                <View style={[styles.qrCard, { backgroundColor: colors['qr/background'] }]}>
+                  <QRCode
+                    value={reference}
+                    size={QR_SIZE}
+                    quietZone={QR_QUIET_ZONE}
+                    color={colors['qr/foreground']}
+                    backgroundColor={colors['qr/background']}
+                    ecl="M"
+                  />
+                </View>
               </View>
 
               <View style={[styles.perforation, { borderTopColor: colors['border/default'] }]} />
@@ -185,7 +240,7 @@ export default function TicketScreen() {
               <Text variant="title" color="text/primary" accessibilityRole="header">
                 At the cinema
               </Text>
-              {AT_THE_CINEMA_STEPS.map((step, index) => (
+              {steps.map((step, index) => (
                 <View key={step} style={styles.step}>
                   <View style={[styles.stepNumber, { borderColor: colors['border/default'] }]}>
                     <Text variant="caption" color="text/secondary">
@@ -243,6 +298,18 @@ const styles = StyleSheet.create({
     padding: primitives['space/4'],
     gap: primitives['space/4'],
   },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: primitives['space/2'],
+    paddingHorizontal: primitives['space/3'],
+    paddingVertical: primitives['space/2'],
+    borderRadius: primitives['radius/md'],
+    borderWidth: primitives['border-width/default'],
+  },
+  offlineText: {
+    flex: 1,
+  },
   heading: {
     gap: primitives['space/1'],
   },
@@ -258,6 +325,10 @@ const styles = StyleSheet.create({
   qrWrap: {
     alignItems: 'center',
     paddingVertical: primitives['space/4'],
+  },
+  qrCard: {
+    padding: QR_CARD_PADDING,
+    borderRadius: primitives['radius/md'],
   },
   perforation: {
     borderTopWidth: primitives['border-width/default'],

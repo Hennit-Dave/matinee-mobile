@@ -44,9 +44,11 @@ test('ticketBadge maps status + time to the right word and tone', () => {
   assert.deepEqual(ticketBadge('requires_payment', '2026-12-01T20:30:00.000Z', NOW), { label: 'Confirming', tone: 'info' });
 });
 
-test('ticketNote varies by status and is null for a watched (past, succeeded) ticket', () => {
+test('ticketNote varies by status and shows Saved on this phone only when really saved', () => {
   assert.equal(ticketNote('refunded', '2026-12-01T20:30:00.000Z', NOW), 'Refund on its way');
   assert.equal(ticketNote('requires_payment', '2026-12-01T20:30:00.000Z', NOW), 'Ticket appears here soon');
-  assert.equal(ticketNote('succeeded', '2026-12-01T20:30:00.000Z', NOW), 'Saved on this phone');
-  assert.equal(ticketNote('succeeded', '2026-11-20T20:30:00.000Z', NOW), null);
+  assert.equal(ticketNote('succeeded', '2026-12-01T20:30:00.000Z', NOW, true), 'Saved on this phone');
+  assert.equal(ticketNote('succeeded', '2026-12-01T20:30:00.000Z', NOW, false), null);
+  assert.equal(ticketNote('succeeded', '2026-12-01T20:30:00.000Z', NOW), null);
+  assert.equal(ticketNote('succeeded', '2026-11-20T20:30:00.000Z', NOW, true), null);
 });
